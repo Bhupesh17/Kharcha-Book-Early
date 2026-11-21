@@ -1,0 +1,513 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kharcha Book</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,700&display=swap" rel="stylesheet">
+<style>
+/* Layout: one phone-width column. Summary meter on top, quick-add below, then breakdown and the day-by-day log. */
+:root {
+  --bg: #F3F1EC;
+  --surface: #FFFFFF;
+  --ink: #1C2230;
+  --muted: #6A7180;
+  --line: #E2DFD7;
+  --accent: #2E4BA6;       /* indigo ink */
+  --accent-soft: #E3E8F7;
+  --marigold: #E9A23B;
+  --good: #2F8A5B;
+  --warn: #C9821C;
+  --bad: #C2413A;
+  --font-display: "Bricolage Grotesque", "Segoe UI", system-ui, sans-serif;
+  --font-body: "DM Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #12151C; --surface: #1B2029; --ink: #ECEEF3; --muted: #9AA1AF; --line: #2A303B;
+    --accent: #8CA4F0; --accent-soft: #232C45; --marigold: #F0B45A;
+    --good: #5BC28A; --warn: #E9A84A; --bad: #EE7A72; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #12151C; --surface: #1B2029; --ink: #ECEEF3; --muted: #9AA1AF; --line: #2A303B;
+  --accent: #8CA4F0; --accent-soft: #232C45; --marigold: #F0B45A;
+  --good: #5BC28A; --warn: #E9A84A; --bad: #EE7A72; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--bg); color: var(--ink); font-family: var(--font-body); font-size: 16px; line-height: 1.4; -webkit-tap-highlight-color: transparent; }
+.wrap { max-width: 480px; margin: 0 auto; padding: 16px 16px 48px; display: flex; flex-direction: column; gap: 14px; }
+.num { font-variant-numeric: tabular-nums; }
+button { font: inherit; color: inherit; cursor: pointer; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.brand { font-family: var(--font-display); font-weight: 700; font-size: 20px; letter-spacing: -0.01em; }
+.month-nav { display: flex; align-items: center; gap: 4px; }
+.icon-btn { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; width: 36px; height: 36px; display: grid; place-items: center; font-size: 16px; }
+.month-label { font-weight: 500; min-width: 92px; text-align: center; font-size: 15px; }
+
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 16px; }
+.left-label { color: var(--muted); font-size: 14px; }
+.big { font-family: var(--font-display); font-weight: 700; font-size: 44px; line-height: 1.05; letter-spacing: -0.02em; margin: 2px 0 2px; }
+.of { color: var(--muted); font-size: 14px; }
+.meter { height: 10px; border-radius: 99px; background: var(--accent-soft); overflow: hidden; margin: 12px 0 8px; position: relative; }
+.meter > span { display: block; height: 100%; border-radius: 99px; background: var(--good); transition: width .3s; }
+.meter .today { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--ink); opacity: .55; }
+.pace { font-size: 14px; color: var(--muted); }
+.pace b { color: var(--ink); font-weight: 700; }
+.people { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 14px; }
+.person { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
+.person .name { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.person .amt { font-weight: 700; font-size: 18px; margin-top: 2px; }
+.person .sub { font-size: 12px; color: var(--muted); }
+.status-pill { display: inline-block; font-size: 12px; font-weight: 500; padding: 2px 8px; border-radius: 99px; margin-left: 6px; vertical-align: middle; }
+
+.add h2, .section h2 { font-family: var(--font-display); font-weight: 500; font-size: 17px; margin: 0 0 12px; }
+.who { display: grid; grid-template-columns: 1fr 1fr; background: var(--bg); border-radius: 12px; padding: 4px; gap: 4px; margin-bottom: 12px; }
+.who button { border: 0; background: transparent; padding: 9px; border-radius: 9px; font-weight: 500; color: var(--muted); }
+.who button[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+.amount-row { display: flex; align-items: center; gap: 6px; border-bottom: 2px solid var(--line); padding-bottom: 4px; margin-bottom: 14px; }
+.amount-row:focus-within { border-color: var(--accent); }
+.amount-row .rs { font-family: var(--font-display); font-size: 32px; color: var(--muted); }
+#amount { border: 0; background: transparent; color: var(--ink); font-family: var(--font-display); font-weight: 700; font-size: 36px; width: 100%; padding: 0; outline: none; }
+#amount::placeholder { color: var(--line); }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.chip { border: 1px solid var(--line); background: var(--surface); border-radius: 99px; padding: 8px 14px; font-size: 14px; font-weight: 500; }
+.chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--surface); }
+#note { width: 100%; border: 1px solid var(--line); background: var(--bg); color: var(--ink); border-radius: 10px; padding: 10px 12px; font: inherit; font-size: 15px; margin-bottom: 12px; }
+.primary { width: 100%; border: 0; background: var(--ink); color: var(--surface); border-radius: 12px; padding: 14px; font-weight: 700; font-size: 16px; }
+.primary:disabled { opacity: .35; cursor: default; }
+.hint { font-size: 13px; color: var(--muted); margin: 8px 0 0; min-height: 18px; }
+
+.bars { display: flex; flex-direction: column; gap: 10px; }
+.bar-row { display: grid; grid-template-columns: 84px 1fr 72px; align-items: center; gap: 10px; font-size: 14px; }
+.bar-track { height: 8px; background: var(--bg); border-radius: 99px; overflow: hidden; }
+.bar-track span { display: block; height: 100%; background: var(--marigold); border-radius: 99px; }
+.bar-row .v { text-align: right; font-weight: 500; }
+
+.day { margin-top: 6px; }
+.day-head { display: flex; justify-content: space-between; font-size: 13px; color: var(--muted); padding: 8px 2px 6px; border-bottom: 1px solid var(--line); }
+.entry { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: center; padding: 10px 2px; border-bottom: 1px solid var(--line); background: none; border-left: 0; border-right: 0; border-top: 0; width: 100%; text-align: left; }
+.entry .what { font-weight: 500; font-size: 15px; display: flex; align-items: center; gap: 6px; }
+.entry .meta { font-size: 12px; color: var(--muted); }
+.entry .amt { font-weight: 700; font-size: 15px; }
+.entry-actions { display: flex; gap: 8px; padding: 0 2px 10px; border-bottom: 1px solid var(--line); }
+.entry-actions button { border: 1px solid var(--line); background: var(--surface); border-radius: 8px; padding: 6px 12px; font-size: 13px; }
+.entry-actions .del { color: var(--bad); border-color: var(--bad); }
+.empty { color: var(--muted); font-size: 14px; padding: 12px 2px; }
+
+.banner { font-size: 13px; border-radius: 12px; padding: 10px 12px; background: var(--accent-soft); color: var(--ink); }
+.banner[hidden] { display: none; }
+
+dialog { border: 0; border-radius: 16px; padding: 18px; width: min(92vw, 400px); background: var(--surface); color: var(--ink); }
+dialog::backdrop { background: rgba(10,12,18,.45); }
+dialog h3 { font-family: var(--font-display); margin: 0 0 12px; font-weight: 500; }
+dialog label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
+dialog input { width: 100%; border: 1px solid var(--line); background: var(--bg); color: var(--ink); border-radius: 10px; padding: 10px 12px; font: inherit; margin-bottom: 12px; }
+.row2 { display: flex; gap: 8px; }
+.row2 button { flex: 1; }
+.ghost { border: 1px solid var(--line); background: transparent; border-radius: 12px; padding: 12px; font-weight: 500; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">Kharcha Book</div>
+    <div class="month-nav">
+      <button class="icon-btn" id="prev" aria-label="Previous month">‹</button>
+      <div class="month-label" id="monthLabel">—</div>
+      <button class="icon-btn" id="next" aria-label="Next month">›</button>
+      <button class="icon-btn" id="openSettings" aria-label="Budget settings">⚙</button>
+    </div>
+  </header>
+
+  <div class="banner" id="banner" hidden></div>
+
+  <section class="card" aria-label="Money left this month">
+    <div class="left-label">Left to spend this month</div>
+    <div class="big num" id="leftBig">₹0</div>
+    <div class="of num" id="ofLine">of ₹0 fun budget</div>
+    <div class="meter" aria-hidden="true"><span id="meterFill" style="width:100%"></span><i class="today" id="todayMark"></i></div>
+    <div class="pace" id="pace"></div>
+    <div class="people" id="people"></div>
+  </section>
+
+  <section class="card add" aria-label="Add a spend">
+    <h2>Add a spend</h2>
+    <div class="who" role="group" aria-label="Who paid">
+      <button id="whoB" data-who="Bhupesh" aria-pressed="true">Bhupesh</button>
+      <button id="whoK" data-who="Kalpana" aria-pressed="false">Kalpana</button>
+    </div>
+    <form id="addForm">
+      <label class="amount-row" for="amount"><span class="rs">₹</span>
+        <input id="amount" inputmode="decimal" autocomplete="off" placeholder="0" aria-label="Amount in rupees">
+      </label>
+      <div class="chips" id="chips" role="group" aria-label="What was it for"></div>
+      <input id="note" type="text" placeholder="Note (optional) — e.g. chai at CP" autocomplete="off" maxlength="80">
+      <button class="primary" id="addBtn" type="submit" disabled>Add spend</button>
+      <p class="hint" id="hint"></p>
+    </form>
+  </section>
+
+  <section class="card section" aria-label="Where it went">
+    <h2>Where it went</h2>
+    <div class="bars" id="bars"></div>
+  </section>
+
+  <section class="card section" aria-label="All spends">
+    <h2>All spends</h2>
+    <div id="log"></div>
+  </section>
+</div>
+
+<dialog id="settings">
+  <form method="dialog" id="settingsForm">
+    <h3>Monthly fun budget</h3>
+    <label for="budgetIn">Total for both of you (₹)</label>
+    <input id="budgetIn" inputmode="numeric" autocomplete="off">
+    <label for="shareIn">Bhupesh's share (₹) — Kalpana gets the rest</label>
+    <input id="shareIn" inputmode="numeric" autocomplete="off">
+    <div class="row2">
+      <button type="button" class="ghost" id="cancelSettings">Cancel</button>
+      <button type="submit" class="primary" id="saveSettings">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+(() => {
+  const PEOPLE = { Bhupesh: "var(--accent)", Kalpana: "var(--marigold)" };
+  const CATS = ["Food", "Coffee & chai", "Outing", "Shopping", "Travel", "Groceries", "Gifts", "Other"];
+  const DEFAULT_BUDGET = 35000;
+
+  const $ = id => document.getElementById(id);
+  const inr = n => "₹" + Math.round(n).toLocaleString("en-IN");
+  const pad = n => String(n).padStart(2, "0");
+  const monthKey = d => d.getFullYear() + "-" + pad(d.getMonth() + 1);
+  const dayKey = d => monthKey(d) + "-" + pad(d.getDate());
+
+  let db = null;
+  let viewMonth = new Date(); viewMonth.setDate(1);
+  let expenses = [];
+  let config = { budget: DEFAULT_BUDGET, share: DEFAULT_BUDGET / 2 };
+  let who = "Bhupesh";
+  let cat = null;
+  let openEntry = null;
+  let unsubExp = null;
+  let loadTimer = null;
+  let readOnly = false;
+
+  try { const w = localStorage.getItem("kb-who"); if (w && PEOPLE[w]) who = w; } catch (e) {}
+
+  // ---------- on-phone storage (used when Claude's shared database isn't available, e.g. on GitHub Pages) ----------
+  let localAll = [];
+  let localOk = true;
+  function localLoad() {
+    try {
+      const raw = localStorage.getItem("kb-expenses");
+      localAll = raw ? JSON.parse(raw).filter(x => x && x.amount > 0) : [];
+      const c = JSON.parse(localStorage.getItem("kb-config") || "null");
+      if (c && c.budget >= 0) config = { budget: Number(c.budget), share: Number(c.share) };
+    } catch (e) { localOk = false; localAll = []; }
+  }
+  function localSave() {
+    try {
+      localStorage.setItem("kb-expenses", JSON.stringify(localAll));
+      localStorage.setItem("kb-config", JSON.stringify(config));
+      return true;
+    } catch (e) { localOk = false; return false; }
+  }
+  function localMonth() {
+    const m = monthKey(viewMonth);
+    expenses = localAll.filter(x => x.month === m);
+  }
+
+  // ---------- render ----------
+  function renderWho() {
+    for (const b of [$("whoB"), $("whoK")]) b.setAttribute("aria-pressed", String(b.dataset.who === who));
+  }
+  function renderChips() {
+    const box = $("chips"); box.textContent = "";
+    for (const c of CATS) {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "chip"; b.textContent = c;
+      b.setAttribute("aria-pressed", String(c === cat));
+      b.addEventListener("click", () => { cat = (cat === c ? null : c); renderChips(); validate(); });
+      box.appendChild(b);
+    }
+  }
+  function parseAmt() {
+    const v = parseFloat(($("amount").value || "").replace(/[^0-9.]/g, ""));
+    return isFinite(v) && v > 0 ? Math.round(v * 100) / 100 : 0;
+  }
+  function validate() {
+    const a = parseAmt();
+    $("addBtn").disabled = !(a > 0 && cat) || readOnly;
+    $("addBtn").textContent = a > 0 ? "Add " + inr(a) + (cat ? " · " + cat : "") : "Add spend";
+  }
+
+  function render() {
+    const now = new Date();
+    const isCurrent = monthKey(viewMonth) === monthKey(now);
+    $("monthLabel").textContent = viewMonth.toLocaleDateString("en-IN", { month: "short", year: "numeric" });
+
+    const budget = Number(config.budget) || 0;
+    const shareB = Math.min(Number(config.share) || 0, budget);
+    const share = { Bhupesh: shareB, Kalpana: budget - shareB };
+    const spent = { Bhupesh: 0, Kalpana: 0 };
+    let total = 0;
+    for (const e of expenses) { total += e.amount; if (spent[e.who] !== undefined) spent[e.who] += e.amount; }
+    const left = budget - total;
+
+    $("leftBig").textContent = (left < 0 ? "−" : "") + inr(Math.abs(left));
+    $("leftBig").style.color = left < 0 ? "var(--bad)" : "var(--ink)";
+    $("ofLine").textContent = "of " + inr(budget) + " fun budget · " + inr(total) + " spent";
+
+    const daysInMonth = new Date(viewMonth.getFullYear(), viewMonth.getMonth() + 1, 0).getDate();
+    const dayNum = isCurrent ? now.getDate() : (viewMonth < now ? daysInMonth : 0);
+    const usedFrac = budget > 0 ? Math.min(total / budget, 1) : 0;
+    const timeFrac = dayNum / daysInMonth;
+    const fill = $("meterFill");
+    fill.style.width = (Math.max(0, 1 - usedFrac) * 100) + "%";
+    // colour by pace: compare money used vs month elapsed
+    const ahead = usedFrac - timeFrac;
+    fill.style.background = left < 0 ? "var(--bad)" : ahead > 0.1 ? "var(--warn)" : "var(--good)";
+    const mark = $("todayMark");
+    mark.style.display = isCurrent ? "block" : "none";
+    mark.style.left = ((1 - timeFrac) * 100) + "%";
+
+    if (isCurrent) {
+      const daysLeft = daysInMonth - dayNum + 1;
+      const perDay = left > 0 ? left / daysLeft : 0;
+      const status = left < 0 ? "Over budget" : ahead > 0.1 ? "Spending fast" : "On track";
+      $("pace").innerHTML = "";
+      const p = document.createElement("span");
+      p.innerHTML = "Day " + dayNum + " of " + daysInMonth + " · you can spend <b class='num'></b> a day";
+      p.querySelector("b").textContent = inr(perDay);
+      $("pace").appendChild(p);
+      const pill = document.createElement("span");
+      pill.className = "status-pill"; pill.textContent = status;
+      const col = left < 0 ? "var(--bad)" : ahead > 0.1 ? "var(--warn)" : "var(--good)";
+      pill.style.color = col; pill.style.border = "1px solid " + col;
+      $("pace").appendChild(pill);
+    } else {
+      $("pace").textContent = viewMonth < now ? "Month closed." : "This month hasn't started.";
+    }
+
+    const ppl = $("people"); ppl.textContent = "";
+    for (const name of Object.keys(PEOPLE)) {
+      const d = document.createElement("div"); d.className = "person";
+      const l = share[name] - spent[name];
+      d.innerHTML = "<div class='name'><span class='dot'></span><span></span></div><div class='amt num'></div><div class='sub num'></div>";
+      d.querySelector(".dot").style.background = PEOPLE[name];
+      d.querySelector(".name span:last-child").textContent = name;
+      d.querySelector(".amt").textContent = (l < 0 ? "−" : "") + inr(Math.abs(l)) + " left";
+      d.querySelector(".amt").style.color = l < 0 ? "var(--bad)" : "var(--ink)";
+      d.querySelector(".sub").textContent = inr(spent[name]) + " spent of " + inr(share[name]);
+      ppl.appendChild(d);
+    }
+
+    // category bars
+    const byCat = {};
+    for (const e of expenses) byCat[e.cat] = (byCat[e.cat] || 0) + e.amount;
+    const rows = Object.entries(byCat).sort((a, b) => b[1] - a[1]);
+    const bars = $("bars"); bars.textContent = "";
+    if (!rows.length) { bars.innerHTML = "<div class='empty'>Nothing spent yet this month.</div>"; }
+    const max = rows.length ? rows[0][1] : 1;
+    for (const [c, v] of rows) {
+      const r = document.createElement("div"); r.className = "bar-row";
+      r.innerHTML = "<span></span><div class='bar-track'><span></span></div><span class='v num'></span>";
+      r.children[0].textContent = c;
+      r.querySelector(".bar-track span").style.width = (v / max * 100) + "%";
+      r.querySelector(".v").textContent = inr(v);
+      bars.appendChild(r);
+    }
+
+    // log grouped by day
+    const log = $("log"); log.textContent = "";
+    if (!expenses.length) { log.innerHTML = "<div class='empty'>Your spends will show up here, newest first.</div>"; return; }
+    const sorted = [...expenses].sort((a, b) => b.ts - a.ts);
+    let curDay = null, dayBox = null, dayTotal = 0, dayHeadAmt = null;
+    for (const e of sorted) {
+      if (e.day !== curDay) {
+        if (dayHeadAmt) dayHeadAmt.textContent = inr(dayTotal);
+        curDay = e.day; dayTotal = 0;
+        dayBox = document.createElement("div"); dayBox.className = "day";
+        const h = document.createElement("div"); h.className = "day-head";
+        const dt = new Date(e.ts);
+        const lbl = document.createElement("span");
+        lbl.textContent = dayKey(dt) === dayKey(now) ? "Today" : dt.toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" });
+        dayHeadAmt = document.createElement("span"); dayHeadAmt.className = "num";
+        h.append(lbl, dayHeadAmt); dayBox.appendChild(h); log.appendChild(dayBox);
+      }
+      dayTotal += e.amount;
+      const row = document.createElement("button"); row.className = "entry"; row.type = "button";
+      row.setAttribute("aria-expanded", String(openEntry === e.id));
+      row.innerHTML = "<div><div class='what'><span class='dot'></span><span></span></div><div class='meta'></div></div><div class='amt num'></div>";
+      row.querySelector(".dot").style.background = PEOPLE[e.who] || "var(--muted)";
+      row.querySelector(".what span:last-child").textContent = e.cat + (e.note ? " · " + e.note : "");
+      row.querySelector(".meta").textContent = e.who + " · " + new Date(e.ts).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" });
+      row.querySelector(".amt").textContent = inr(e.amount);
+      row.addEventListener("click", () => { openEntry = openEntry === e.id ? null : e.id; render(); });
+      dayBox.appendChild(row);
+      if (openEntry === e.id && !readOnly) {
+        const act = document.createElement("div"); act.className = "entry-actions";
+        const del = document.createElement("button"); del.className = "del"; del.type = "button"; del.textContent = "Delete this spend";
+        del.addEventListener("click", () => removeExpense(e));
+        const cancel = document.createElement("button"); cancel.type = "button"; cancel.textContent = "Keep";
+        cancel.addEventListener("click", () => { openEntry = null; render(); });
+        act.append(del, cancel); dayBox.appendChild(act);
+      }
+    }
+    if (dayHeadAmt) dayHeadAmt.textContent = inr(dayTotal);
+  }
+
+  function banner(msg) {
+    const b = $("banner");
+    if (msg) { b.textContent = msg; b.hidden = false; } else { b.hidden = true; }
+  }
+
+  // ---------- data ----------
+  function normalize(snap) {
+    const out = [];
+    for (const d of snap.docs) {
+      const v = d.data() || {};
+      const amount = Number(v.amount);
+      if (!(amount > 0)) continue;
+      out.push({
+        id: d.id, amount,
+        cat: typeof v.cat === "string" ? v.cat.slice(0, 40) : "Other",
+        who: v.who === "Kalpana" ? "Kalpana" : "Bhupesh",
+        note: typeof v.note === "string" ? v.note.slice(0, 80) : "",
+        ts: Number(v.ts) || 0,
+        day: typeof v.day === "string" ? v.day : ""
+      });
+    }
+    return out;
+  }
+
+  function subscribeMonth() {
+    if (unsubExp) { unsubExp(); unsubExp = null; }
+    expenses = [];
+    if (!db) { localMonth(); render(); return; }
+    render();
+    clearTimeout(loadTimer);
+    loadTimer = setTimeout(() => banner("Can't reach your shared data yet. Check your internet; it will sync when it connects."), 10000);
+    unsubExp = db.collection("expenses").where("month", "==", monthKey(viewMonth)).onSnapshot(snap => {
+      if (!snap.metadata.fromCache) { clearTimeout(loadTimer); banner(null); }
+      expenses = normalize(snap);
+      render();
+    }, err => {
+      clearTimeout(loadTimer);
+      banner(err && err.code === "revoked" ? "This page can no longer reach the shared data." : "Couldn't load spends. Reopen the page to try again.");
+    });
+  }
+
+  async function addExpense(e) {
+    e.preventDefault();
+    const amount = parseAmt();
+    if (!(amount > 0) || !cat) return;
+    const now = new Date();
+    const body = { amount, cat, who, note: $("note").value.trim().slice(0, 80), ts: now.getTime(), month: monthKey(now), day: dayKey(now) };
+    if (!db) {
+      localAll.push({ id: "local-" + body.ts, ...body });
+      const ok = localSave();
+      if (monthKey(viewMonth) === body.month) { localMonth(); render(); }
+      $("hint").textContent = ok ? "Added " + inr(amount) + " for " + cat + " (saved on this phone)." : "Added, but this browser won't keep it after you close it.";
+    } else {
+      $("addBtn").disabled = true;
+      try {
+        await db.collection("expenses").doc().set(body);
+        $("hint").textContent = "Added " + inr(amount) + " for " + cat + ".";
+      } catch (err) {
+        if (err && err.code === "invalid_argument") { readOnly = true; $("hint").textContent = "You don't have permission to add spends here. Ask Bhupesh to share it with you as an Editor."; }
+        else if (err && err.code === "quota_exceeded") $("hint").textContent = "Storage is full. Delete old spends to add new ones.";
+        else $("hint").textContent = "Couldn't save. Check your internet and tap Add again.";
+        validate(); return;
+      }
+    }
+    $("amount").value = ""; $("note").value = ""; cat = null;
+    renderChips(); validate();
+    if (monthKey(viewMonth) !== body.month) { viewMonth = new Date(); viewMonth.setDate(1); subscribeMonth(); }
+  }
+
+  async function removeExpense(e) {
+    openEntry = null;
+    if (!db || e.id.startsWith("local-")) { localAll = localAll.filter(x => x.id !== e.id); localSave(); localMonth(); render(); return; }
+    try { await db.collection("expenses").doc(e.id).delete(); }
+    catch (err) { $("hint").textContent = "Couldn't delete. Try again."; render(); }
+  }
+
+  // ---------- settings ----------
+  function openSettings() {
+    $("budgetIn").value = String(config.budget);
+    $("shareIn").value = String(config.share);
+    try { $("settings").showModal(); } catch (e) { $("settings").setAttribute("open", ""); }
+  }
+  async function saveSettings(ev) {
+    ev.preventDefault();
+    const budget = Math.max(0, Math.round(parseFloat($("budgetIn").value.replace(/[^0-9.]/g, "")) || 0));
+    let share = Math.round(parseFloat($("shareIn").value.replace(/[^0-9.]/g, "")));
+    if (!isFinite(share)) share = Math.round(budget / 2);
+    share = Math.min(Math.max(0, share), budget);
+    $("settings").close();
+    if (budget === config.budget && share === config.share) return;
+    config = { budget, share }; render();
+    if (!db) { localSave(); return; }
+    {
+      try { await db.doc("config/main").set({ budget, share }); }
+      catch (err) { $("hint").textContent = "Couldn't save the budget. Try again."; }
+    }
+  }
+
+  // ---------- wire up ----------
+  for (const b of [$("whoB"), $("whoK")]) b.addEventListener("click", () => {
+    who = b.dataset.who; renderWho();
+    try { localStorage.setItem("kb-who", who); } catch (e) {}
+  });
+  $("amount").addEventListener("input", validate);
+  $("addForm").addEventListener("submit", addExpense);
+  $("prev").addEventListener("click", () => { viewMonth = new Date(viewMonth.getFullYear(), viewMonth.getMonth() - 1, 1); openEntry = null; subscribeMonth(); });
+  $("next").addEventListener("click", () => { viewMonth = new Date(viewMonth.getFullYear(), viewMonth.getMonth() + 1, 1); openEntry = null; subscribeMonth(); });
+  $("openSettings").addEventListener("click", openSettings);
+  $("cancelSettings").addEventListener("click", () => $("settings").close());
+  $("settingsForm").addEventListener("submit", saveSettings);
+
+  localLoad();
+  renderWho(); renderChips(); validate(); localMonth(); render();
+
+  (async () => {
+    try { db = window.claude && window.claude.use ? await window.claude.use("db") : null; } catch (e) { db = null; }
+    if (!db) {
+      localLoad(); localMonth();
+      banner(localOk ? "Test version: spends are saved on this phone only. Syncing between your two phones comes in the next version." : "This browser is blocking storage, so spends will be lost when you close it. Try Chrome in normal (not incognito) mode.");
+      render(); return;
+    }
+    try {
+      const user = await window.claude.use("user");
+      if (user && typeof user.can === "function") {
+        const w = await user.can("data.write");
+        if (w === false) { readOnly = true; validate(); banner("You can view but not add spends. Ask Bhupesh to share this page with you as an Editor."); }
+      }
+    } catch (e) {}
+    db.doc("config/main").onSnapshot(s => {
+      if (s.exists) {
+        const v = s.data() || {};
+        const budget = Number(v.budget); const share = Number(v.share);
+        if (budget >= 0) config = { budget, share: isFinite(share) ? share : budget / 2 };
+        render();
+      }
+    }, () => {});
+    subscribeMonth();
+  })();
+})();
+</script>
+</body>
+</html>
