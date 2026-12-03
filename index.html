@@ -708,7 +708,7 @@ const S = {
   link: null, requests: { incoming: [], outgoing: [] }, summaries: {},
   tab: "home", month: (() => { const d = new Date(); d.setDate(1); return d; })(),
   filter: { q: "", cat: "all", type: "all", acc: "all" },
-  notes: [], calMode: "month", selDay: null, navigated: false, bills: [], photos: {}, insMode: (() => { try { return localStorage.getItem("kb-ins") || "me"; } catch (e) { return "me"; } })(), enter: true, homeDay: null,
+  notes: [], calMode: "month", selDay: null, navigated: false, bills: [], photos: {}, calWho: (() => { try { return localStorage.getItem("kb-calwho") || "me"; } catch (e) { return "me"; } })(), insMode: (() => { try { return localStorage.getItem("kb-ins") || "me"; } catch (e) { return "me"; } })(), enter: true, homeDay: null,
   authStep: "signin", signup: { phone: "", password: "", username: "" },
 };
 let unsubs = [], unsubSum = null, seeded = false, lastPub = "";
@@ -935,7 +935,7 @@ function render() {
   if (!S.user) { renderAuth(root); return; }
   const scrollY = window.scrollY;
   const active = document.activeElement && document.activeElement.id;
-  const showMonth = ["home", "records", "calendar", "insights"].includes(S.tab) && !(S.tab === "calendar" && S.calMode === "year") && !(S.tab === "insights" && S.link && S.insMode === "us");
+  const showMonth = ["home", "records", "calendar", "insights"].includes(S.tab) && !(S.tab === "calendar" && S.calMode === "year") && !(S.tab === "insights" && S.link && S.insMode === "us") && !(S.tab === "calendar" && S.link && S.calWho === "us");
   const titles = { home: "Wallet", records: "Records", calendar: "Calendar", insights: "Insights", together: "Together", more: "More" };
   const navTab = S.tab === "records" ? "home" : S.tab;
   const body = ({ home: viewHome, records: viewRecords, calendar: viewCalendar, insights: viewInsights, together: viewTogether, more: viewMore })[S.tab]();
@@ -947,7 +947,7 @@ function render() {
         <button class="icon-btn" data-act="prev" aria-label="Previous month">${ICONS.left}</button>
         <div class="month-label num">${cycleLabel(viewKey())}</div>
         <button class="icon-btn" data-act="next" aria-label="Next month">${ICONS.right}</button>
-      </div>` : S.tab === "calendar" ? `<div class="month-nav">
+      </div>` : S.tab === "calendar" && !(S.link && S.calWho === "us") ? `<div class="month-nav">
         <button class="icon-btn" data-act="prev-year" aria-label="Previous year">${ICONS.left}</button>
         <div class="month-label num">${S.month.getFullYear()}</div>
         <button class="icon-btn" data-act="next-year" aria-label="Next year">${ICONS.right}</button></div>` : ""}
@@ -1298,8 +1298,104 @@ function plannedOn(dk) {
   return S.planned.filter(p => p.last !== k && dueIn(p, k) === dk);
 }
 function viewCalendar() {
-  const seg = `<div class="seg" role="group" aria-label="Calendar view"><button data-act="cal-mode" data-v="month" aria-pressed="${S.calMode === "month"}">Month</button><button data-act="cal-mode" data-v="year" aria-pressed="${S.calMode === "year"}">Year</button></div>`;
-  return seg + (S.calMode === "year" ? viewYear() : viewMonthCal());
+  const us = S.link && S.calWho === "us";
+  const who = S.link ? `<div class="seg ins-seg" role="group" aria-label="Whose calendar"><button type="button" data-act="cal-who" data-m="me" aria-pressed="${!us}">Just me</button><button type="button" data-act="cal-who" data-m="us" aria-pressed="${us}">Together</button></div>` : "";
+  const seg = `<div class="seg" role="group" aria-label="Calendar view"><button data-act="cal-mode" data-v="month" aria-pressed="${S.calMode === "month"}">Month</button><button data-act="cal-mode" data-v="year" aria-pressed="${S.calMode === "year"}">${us ? "Cycles" : "Year"}</button></div>`;
+  return who + seg + (us ? (S.calMode === "year" ? viewUsCycles() : viewUsMonth()) : S.calMode === "year" ? viewYear() : viewMonthCal());
+}
+// ---- Together calendar (shared cycle) ----
+function ourGrid(P, withWeek) {
+  const todayK = dayKey(new Date()), lvl = heatLevels(Object.values(P.byDay)), dueSet = {}, paidSet = {};
+  P.bills.forEach(b => { const m = b.paid ? paidSet : dueSet; m[b.due] = (m[b.due] || 0) + b.amount; });
+  const fair = P.pool ? (P.pool - P.billsPaid - P.billsDue) / P.pc.days : 0, st = ourStreaks(P);
+  const lead = (dkToDate(P.pc.s).getDay() + 6) % 7, cells = [];
+  for (let i = 0; i < lead; i++) cells.push(null);
+  for (let i = 0; i < P.pc.days; i++) cells.push(addDaysK(P.pc.s, i));
+  while (cells.length % 7) cells.push(null);
+  let html = "";
+  for (let w = 0; w < cells.length / 7; w++) {
+    let wk = 0, has = false;
+    for (let i = 0; i < 7; i++) {
+      const dk = cells[w * 7 + i];
+      if (!dk) { html += `<div class="cell out" aria-hidden="true"></div>`; continue; }
+      const v = P.byDay[dk] || 0, inV = P.inDay[dk] || 0, L = lvl(v), fut = dk > todayK, d = Number(dk.slice(8)), ns = st.ns.has(dk);
+      wk += v; if (dk <= todayK) has = true;
+      const marks = [inV ? `<i style="background:var(--mint)"></i>` : "", dueSet[dk] ? `<i style="background:#9772FF"></i>` : "", paidSet[dk] ? `<i style="background:#5E5E68"></i>` : ""].join("");
+      const label = v ? compact(v) : ns ? "✦" : fut && dueSet[dk] ? `<span style="color:#B49AFF">${compact(dueSet[dk])}</span>` : "";
+      const aria = `${fmtDay(dk)}: ${v ? inr(v) + " spent together" : ns ? "no spend" : "nothing yet"}${dueSet[dk] ? ", " + inr(dueSet[dk]) + " due" : ""}${inV ? ", " + inr(inV) + " added" : ""}`;
+      html += `<button class="cell ${dk === todayK ? "today" : ""} ${fut ? "future" : ""} ${ns ? "nospend" : ""} ${fair && v > fair ? "over" : ""}" data-act="tday" data-day="${dk}" aria-label="${esc(aria)}" style="${L >= 0 ? `background:${HEAT[L]};${L === 3 ? "color:#04161B;" : ""}` : ""}"><span class="d">${d}</span><span class="marks">${marks}</span><span class="s num">${label}</span></button>`;
+    }
+    if (withWeek) html += `<div class="wk num">${has || wk ? `<span>W${w + 1}</span><b>${wk ? compact(wk) : "0"}</b>` : ""}</div>`;
+  }
+  return { html, fair, st };
+}
+function ourStreaks(P) {
+  // a no-spend day only counts from the first day either of you logged a shared spend this cycle
+  const todayK = dayKey(new Date()), days = Object.keys(P.byDay).filter(d => P.byDay[d] > 0).sort(), ns = new Set();
+  let cur = 0, best = 0, run = 0;
+  if (days.length) for (let d = days[0]; d <= todayK && d <= P.pc.e; d = addDaysK(d, 1)) {
+    if (P.byDay[d] > 0) { run = 0; continue; }
+    ns.add(d); run++; best = Math.max(best, run);
+  }
+  if (days.length) for (let d = todayK > P.pc.e ? P.pc.e : todayK; d >= days[0] && !(P.byDay[d] > 0); d = addDaysK(d, -1)) cur++;
+  return { ns, cur, best };
+}
+function viewUsMonth() {
+  const P = poolState(), todayK = dayKey(new Date()), them = S.link.partner.username;
+  if (!P.pool) return `<div class="card"><h2>Our calendar</h2><div class="empty">Set your monthly contributions in Together, and your shared days show up here.</div></div>`;
+  const g = ourGrid(P, true), up = P.bills.filter(b => !b.paid).sort((a, b) => a.due < b.due ? -1 : 1);
+  const top = Object.entries(P.byDay).filter(e => e[1] > 0).sort((a, b) => b[1] - a[1]).slice(0, 3);
+  const added = Object.entries(P.inDay).filter(e => e[1] > 0).sort();
+  const wkEnd = Math.min(7, P.daysLeft), nextWeek = []; for (let i = 0; i < wkEnd; i++) nextWeek.push(addDaysK(todayK, i));
+  const weekBills = up.filter(b => b.due >= todayK && b.due <= nextWeek[nextWeek.length - 1]);
+  return `
+    <div class="label" style="margin-top:-4px">Shared cycle · ${fmtDay(P.pc.s)} to ${fmtDay(P.pc.e)} · ${P.pc.days} days · you + @${esc(them)}</div>
+    <div class="card" style="padding:12px">
+      <div class="cal-head">${WD.map(w => `<span>${w[0]}${w.slice(1, 3).toLowerCase()}</span>`).join("")}<span>Week</span></div>
+      <div class="cal-grid">${g.html}</div>
+      <div class="legend-row">
+        <span>Less <span class="ramp">${HEAT.map(c => `<i style="background:${c}"></i>`).join("")}</span> More</span>
+        <span><b style="color:var(--mint)">✦</b> No spend</span>
+        ${g.fair ? `<span><i class="sw" style="background:var(--pink);height:3px"></i> Over ${inr(g.fair)}/day</span>` : ""}
+        <span><i class="sw" style="background:#9772FF"></i> Bill due</span>
+        <span><i class="sw" style="background:#5E5E68"></i> Bill paid</span>
+        <span><i class="sw" style="background:var(--mint)"></i> Added to pool</span>
+      </div>
+      <div class="label" style="font-size:12px;margin-top:8px;padding:0 4px">Tap a day for its details.</div>
+    </div>
+    <div class="streaks">
+      <div class="tile"><div class="t">No-spend days</div><div class="v num" style="color:var(--mint)">${g.st.ns.size}</div></div>
+      <div class="tile"><div class="t">Current streak</div><div class="v num">${g.st.cur} day${g.st.cur === 1 ? "" : "s"}</div></div>
+      <div class="tile"><div class="t">Best streak</div><div class="v num">${g.st.best} day${g.st.best === 1 ? "" : "s"}</div></div>
+    </div>
+    <div class="card"><h2>Next 7 days</h2>
+      <div class="forecast-line"><span class="muted">Safe to spend together</span><b class="num">${inr(P.perDay)}/day</b></div>
+      <div class="forecast-line"><span class="muted">Shared bills due this week</span><b class="num">${weekBills.length ? inr(weekBills.reduce((a, b) => a + b.amount, 0)) : "None"}</b></div>
+      ${weekBills.map(b => `<div class="forecast-line"><span class="muted">${esc(b.name)} · ${dkToDate(b.due).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" })}</span><b class="num" style="color:#B49AFF">${inr(b.amount)}</b></div>`).join("")}
+    </div>
+    <div class="card"><h2>Coming up</h2>${up.length ? up.map(b => { const late = b.due < todayK; return `<div class="forecast-line"><span class="muted" style="${late ? "color:var(--pink)" : ""}">${esc(b.name)} · ${late ? "overdue since " : ""}${fmtDay(b.due)}${b.fixed === false ? " · one-time" : ""}</span><b class="num">${inr(b.amount)}</b></div>`; }).join("") + `<div class="forecast-line"><span>Still due this cycle</span><b class="num" style="font-size:18px">${inr(P.billsDue)}</b></div>` : `<div class="empty">All shared bills are paid for this cycle.</div>`}</div>
+    <div class="card"><h2>Biggest days</h2>${top.length ? top.map(([d, v], i) => `<button class="forecast-line" data-act="tday" data-day="${d}" style="width:100%;background:none;border:0;border-bottom:1px solid var(--line);color:inherit;font:inherit;text-align:left;cursor:pointer"><span class="muted">${pad(i + 1)} · ${dkToDate(d).toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "short" })}</span><b class="num">${inr(v)}</b></button>`).join("") : `<div class="empty">No shared spends yet this cycle.</div>`}</div>
+    ${added.length ? `<div class="card"><h2>Added to the pool</h2>${added.map(([d, v]) => `<div class="forecast-line"><span class="muted">${fmtDay(d)}</span><b class="num" style="color:var(--mint)">+${inr(v)}</b></div>`).join("")}</div>` : ""}`;
+}
+function viewUsCycles() {
+  const P = poolState(), hist = {};
+  for (const x of [S.summaries[S.user.uid], S.summaries[S.link.partner.uid]]) if (x && x.hist) for (const [k, v] of Object.entries(x.hist)) hist[k] = (hist[k] || 0) + v;
+  const list = [...Object.keys(hist).sort().map(k => ({ k, v: hist[k], cur: false })), { k: P.pc.s, v: P.spent, cur: true }];
+  const max = Math.max(1, ...list.map(o => o.v)), past = list.filter(o => !o.cur && o.v > 0);
+  const avg = past.length ? past.reduce((a, o) => a + o.v, 0) / past.length : 0, hi = list.reduce((a, o) => o.v > a.v ? o : a, list[0]);
+  const name = k => { const e = addDaysK(poolCycle(k).e, 0); return `${fmtDay(k)} – ${fmtDay(e)}`; };
+  return `
+    <div class="tiles">
+      <div class="tile"><div class="t">This cycle</div><div class="v num">${inr(P.spent)}</div></div>
+      <div class="tile"><div class="t">Usual cycle</div><div class="v num">${avg ? inr(avg) : "—"}</div></div>
+      <div class="tile"><div class="t">Costliest</div><div class="v">${hi && hi.v ? fmtDay(hi.k) : "—"}</div></div>
+    </div>
+    <div class="card"><h2>Shared spends per cycle</h2>
+      ${list.map(o => `<div style="margin:12px 0"><div class="forecast-line" style="border:0;padding:0 0 6px"><span class="${o.cur ? "" : "muted"}">${name(o.k)}${o.cur ? " · now" : ""}</span><b class="num">${o.v ? inr(o.v) : "—"}</b></div>
+        <div style="height:10px;border-radius:99px;background:var(--surface-2);overflow:hidden"><i style="display:block;height:100%;width:${o.v / max * 100}%;border-radius:99px;background:${o.cur ? "linear-gradient(90deg,#1E7F96,#45BBD2)" : "#3D3D45"}"></i></div></div>`).join("")}
+      <div class="label" style="font-size:12px;margin-top:6px">Everyday shared spends only, without bills. ${avg ? (P.spent > avg ? `You've already spent ${inr(P.spent - avg)} more than a usual full cycle.` : `${inr(avg - P.spent)} left before you reach a usual full cycle, with ${P.daysLeft} day${P.daysLeft === 1 ? "" : "s"} to go.`) : "Your usual builds up over the next cycles."}</div>
+    </div>
+    <div class="label" style="font-size:12px;padding:0 4px">Older cycles are kept as one total each, so you can see the trend without either of you sharing day-by-day details from the past.</div>`;
 }
 function viewMonthCal() {
   const c = cycleInfo(viewKey()), dim = c.days;
@@ -1601,16 +1697,7 @@ function viewTogether() {
       <div><div class="t1">${esc(b.name)}</div><div class="t2 num" style="${late ? "color:var(--pink)" : ""}">${inr(b.amount)} · ${b.paid ? "paid" : (late ? "overdue since " : "due ") + fmtDay(b.due)}</div></div>
       ${b.paid ? `<button class="btn btn-ghost btn-sm" data-act="edit-sbill" data-id="${esc(b.id)}">Edit</button>` : `<button class="btn btn-primary btn-sm" data-act="pay-sbill" data-id="${esc(b.id)}">Paid</button>`}</div>`; }).join("")}</div>`
     : `<div class="empty">Add rent, electricity, Wi-Fi: bills you share. They're set aside from the pool before your daily number is worked out.</div>`;
-  // combined calendar for the shared cycle
-  const lvl = heatLevels(Object.values(P.byDay)), lead = (dkToDate(P.pc.s).getDay() + 6) % 7, dueSet = {};
-  P.bills.filter(b => !b.paid).forEach(b => dueSet[b.due] = (dueSet[b.due] || 0) + b.amount);
-  let cells = ""; for (let i = 0; i < lead; i++) cells += `<div class="cell out" aria-hidden="true"></div>`;
-  for (let i = 0; i < P.pc.days; i++) {
-    const dk = addDaysK(P.pc.s, i), v = P.byDay[dk] || 0, L = lvl(v), fut = dk > todayK, d = Number(dk.slice(8));
-    const daily = P.pool ? (P.pool - P.billsPaid - P.billsDue) / P.pc.days : 0;
-    const inV = P.inDay[dk] || 0;
-    cells += `<button class="cell ${dk === todayK ? "today" : ""} ${fut ? "future" : ""} ${daily && v > daily ? "over" : ""}" data-act="tday" data-day="${dk}" aria-label="${fmtDay(dk)}" style="${L >= 0 ? `background:${HEAT[L]};${L === 3 ? "color:#04161B;" : ""}` : ""}"><span class="d">${d}</span>${dueSet[dk] ? `<span class="marks"><i style="background:#9772FF"></i></span>` : inV ? `<span class="marks"><i style="background:var(--mint)"></i></span>` : ""}<span class="s num">${v ? compact(v) : fut && dueSet[dk] ? `<span style="color:#B49AFF">${compact(dueSet[dk])}</span>` : ""}</span></button>`;
-  }
+  const og = ourGrid(P, false), cells = og.html;
   // forecast
   const avg = P.day ? P.spent / P.day : 0, proj = P.spent + avg * (P.daysLeft - 1) + P.billsPaid + P.billsDue, diff = P.pool - proj;
   return panel + `
@@ -1619,7 +1706,7 @@ function viewTogether() {
       <div class="card" style="padding:12px"><h2 style="padding:4px 4px 0">Our calendar</h2>
         <div class="cal-head" style="grid-template-columns:repeat(7,1fr)">${WD.map(w => `<span>${w[0]}${w.slice(1, 3).toLowerCase()}</span>`).join("")}</div>
         <div class="cal-grid" style="grid-template-columns:repeat(7,1fr)">${cells}</div>
-        <div class="legend-row"><span>Less <span class="ramp">${HEAT.map(c => `<i style="background:${c}"></i>`).join("")}</span> More</span><span><i class="sw" style="background:#9772FF"></i> Bill due <i class="sw" style="background:var(--mint);margin-left:8px"></i> Added</span></div>
+        <div class="legend-row"><span>Less <span class="ramp">${HEAT.map(c => `<i style="background:${c}"></i>`).join("")}</span> More</span><span><b style="color:var(--mint)">✦</b> No spend</span><span><i class="sw" style="background:#9772FF"></i> Bill due</span><span><i class="sw" style="background:var(--mint)"></i> Added</span></div>
         <div class="label" style="font-size:12px;margin-top:8px;padding:0 4px">Tap a day to see its details.</div></div>
       ${P.pool ? `<div class="card"><h2>Cycle-end forecast</h2>
         <div class="forecast-line"><span class="muted">Spent together so far</span><b class="num">${inr(P.spent)}</b></div>
@@ -2130,6 +2217,7 @@ document.addEventListener("click", async e => {
     case "prev-year": S.month = new Date(S.month.getFullYear() - 1, S.month.getMonth(), 1); render(); break;
     case "next-year": S.month = new Date(S.month.getFullYear() + 1, S.month.getMonth(), 1); render(); break;
     case "cal-mode": S.calMode = t.dataset.v; render(); break;
+    case "cal-who": S.calWho = t.dataset.m; S.enter = true; try { localStorage.setItem("kb-calwho", S.calWho); } catch (e) {} render(); window.scrollTo(0, 0); break;
     case "open-month": S.month = new Date(S.month.getFullYear(), Number(t.dataset.m), 1); S.navigated = true; S.calMode = "month"; subscribeSummaries(); render(); window.scrollTo(0, 0); break;
     case "day": daySheet(t.dataset.day); break;
     case "home-day": S.homeDay = t.dataset.day; render(); break;
