@@ -740,7 +740,7 @@ function startData() {
     render();
   }));
 }
-function stopData() { clearTimeout(publish.t); if (unsubPhoto) { unsubPhoto(); unsubPhoto = null; } unsubs.forEach(f => { try { f(); } catch (e) {} }); unsubs = []; if (unsubSum) { unsubSum(); unsubSum = null; } if (unsubBills) { unsubBills(); unsubBills = null; } }
+function stopData() { try { flushPublish(); } catch (e) {} clearTimeout(publish.t); publish.go = null; lastPub = ""; if (unsubPhoto) { unsubPhoto(); unsubPhoto = null; } unsubs.forEach(f => { try { f(); } catch (e) {} }); unsubs = []; if (unsubSum) { unsubSum(); unsubSum = null; } if (unsubBills) { unsubBills(); unsubBills = null; } }
 let unsubBills = null;
 let unsubPhoto = null;
 function subscribePartnerPhoto() {
@@ -901,11 +901,12 @@ function poolState() {
   const perDay = free > 0 ? free / daysLeft : 0;
   const everyday = pool - billsPaid - billsDue;
   const status = pool <= 0 ? null : free < 0 ? "over" : (spent / Math.max(1, everyday)) - day / pc.days > .1 ? "fast" : "ok";
-  return { pc, pool, base, added, addedTotal, inDay, contrib, spent, byDay, bills, billsPaid, billsDue, left, free, perDay, day, daysLeft, status, waiting: !ok(theirs), mineOk: ok(mine), todaySpent: byDay[todayK] || 0, series: seriesFor(byDay, pc) };
+  const theirItems = ok(theirs) && Array.isArray(theirs.items) ? theirs.items : [];
+  return { pc, pool, base, added, addedTotal, inDay, theirItems, theirs: ok(theirs) ? theirs : null, contrib, spent, byDay, bills, billsPaid, billsDue, left, free, perDay, day, daysLeft, status, waiting: !ok(theirs), mineOk: ok(mine), todaySpent: byDay[todayK] || 0, series: seriesFor(byDay, pc) };
 }
 function publish() {
   if (!S.link || !S.user) return;
-  // only daily totals of shared-pool spends leave this phone: no notes, categories, accounts or individual entries
+  // shared-pool daily totals leave this phone, plus full details only for entries marked "Full details"
   const pc = poolCycle(), byDay = {}, inDay = {};
   for (const r of S.records) if (r.shared && !r.billId && r.day >= pc.s && r.day <= pc.e) {
     const m = r.type === "expense" ? byDay : r.type === "income" ? inDay : null;
@@ -918,14 +919,22 @@ function publish() {
     for (const r of S.records) if (r.shared && r.type === "expense" && !r.billId && r.day >= q.s && r.day <= q.e) t += r.amount;
     hist[q.s] = Math.round(t);
   }
-  const data = { cs: pc.s, ce: pc.e, byDay, inDay, hist, ts: Date.now() };
+  // entries marked "Full details" travel with their category and note; "Amount only" ones never leave the phone
+  const items = S.records.filter(r => r.shared && r.vis !== "amount" && !r.billId && (r.type === "expense" || r.type === "income") && r.day >= pc.s && r.day <= pc.e)
+    .map(r => ({ id: r.id, type: r.type, amount: r.amount, cat: r.cat, note: r.note || "", day: r.day, ts: r.ts }));
+  const data = { cs: pc.s, ce: pc.e, byDay, inDay, hist, items, ts: Date.now() };
   const sig = JSON.stringify({ ...data, ts: 0, l: S.link.id });
   if (sig === lastPub) return;
   lastPub = sig;
   clearTimeout(publish.t);
   const lid = S.link.id, who = S.user.uid;
-  publish.t = setTimeout(() => { if (!S.user || S.user.uid !== who || !S.link || S.link.id !== lid) return; api.publishSummary(lid, "cur", data).catch(() => { lastPub = ""; }); }, 800);
+  publish.go = () => { publish.go = null; if (!S.user || S.user.uid !== who || !S.link || S.link.id !== lid) return; api.publishSummary(lid, "cur", data).catch(() => { lastPub = ""; }); };
+  publish.t = setTimeout(() => publish.go && publish.go(), 800);
 }
+// send any waiting update straight away when the app is closed or put in the background
+function flushPublish() { if (publish.go) { clearTimeout(publish.t); publish.go(); } }
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushPublish(); });
+window.addEventListener("pagehide", flushPublish);
 // =============================================================
 // Rendering
 // =============================================================
@@ -1187,13 +1196,21 @@ function planRow(x) {
     ${paid ? `<button class="btn btn-ghost btn-sm" data-act="edit-plan" data-id="${esc(x.id)}">Edit</button>` : `<button class="btn btn-primary btn-sm pop" data-act="pay-plan" data-id="${esc(x.id)}">Mark paid</button>`}</div>`;
 }
 const ordinal = n => n + (["th", "st", "nd", "rd"][(n % 100 - 20) % 10] || ["th", "st", "nd", "rd"][n % 100] || "th");
+// a shared entry the other person added: view only
+function partnerRow(r) {
+  const c = ALL_CATS[r.cat] || ALL_CATS.other, inc = r.type === "income";
+  const time = new Date(r.ts).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" });
+  return `<div class="rec" style="cursor:default"><div class="cat-ic">${c.ic}</div>
+    <div><div class="t1">${esc(r.note || c.name)}</div><div class="t2"><span style="color:#B49AFF">@${esc(S.link.partner.username)} · </span>${r.note ? esc(c.name) : inc ? "Added to pool" : "Shared"}</div></div>
+    <div class="a num ${inc ? "amt-inc" : "amt-exp"}">${inc ? "+" : "−"}${inr(r.amount)}<small>${time}</small></div></div>`;
+}
 function recRow(r) {
   const c = catOf(r), acc = S.accounts.find(a => a.id === r.acc), to = S.accounts.find(a => a.id === r.to);
   const sign = r.type === "income" ? "+" : r.type === "expense" ? "−" : "";
   const sub = r.type === "transfer" ? `${esc(acc ? acc.name : "?")} → ${esc(to ? to.name : "?")}` : esc(acc ? acc.name : "");
   const time = new Date(r.ts).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" });
   return `<button class="rec" data-act="edit-rec" data-id="${esc(r.id)}"><div class="cat-ic">${c.ic}</div>
-    <div><div class="t1">${esc(r.note || c.name)}</div><div class="t2">${r.shared ? `<span style="color:#4AB6CD">Shared · </span>` : ""}${r.note ? esc(c.name) + " · " : ""}${sub}</div></div>
+    <div><div class="t1">${esc(r.note || c.name)}</div><div class="t2">${r.shared ? `<span style="color:#4AB6CD">${S.link && r.vis === "amount" && !r.billId ? "Shared · amount only · " : "Shared · "}</span>` : ""}${r.note ? esc(c.name) + " · " : ""}${sub}</div></div>
     <div class="a num ${r.type === "income" ? "amt-inc" : "amt-exp"}">${sign}${inr(r.amount)}<small>${time}</small></div></button>`;
 }
 
@@ -1600,7 +1617,15 @@ function viewInsightsUs() {
       <div class="label" style="margin-top:10px">${["Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays"][top]} cost the two of you the most: about <b style="color:var(--ink)" class="num">${inr(wavg[top])}</b> on average.</div>` : `<div class="empty">Your weekday pattern shows up after a few shared spends.</div>`}</div>
     <div class="card"><h2>Last ${trend.length} cycles</h2>${trend.some(o => o.v) ? `<div class="wd-bars" style="grid-template-columns:repeat(${trend.length},1fr);height:130px">${trend.map((o, i) => `<div><span class="num" style="color:${i === trend.length - 1 ? "var(--ink)" : ""}">${o.v ? compact(o.v) : ""}</span><span class="b" style="height:${o.v / tmax * 80}%;background:${i === trend.length - 1 ? "var(--lime)" : "#3D3D3D"}"></span><span>${fmtDay(o.k).toUpperCase()}</span></div>`).join("")}</div>
       <div class="label" style="margin-top:10px;font-size:12px">Shared everyday spends per cycle, not counting bills.</div>` : `<div class="empty">Your trend builds up as you share spends.</div>`}</div>
-    <div class="card"><h2>Your shared spends</h2><div class="label" style="margin:-4px 0 10px;font-size:12px">Only you see this: what you put on the pool, by category. @${esc(them)} sees theirs on their phone.</div>${myTot ? donut(myCat, myTot) : `<div class="empty">You haven't shared any spends this cycle.</div>`}</div>`;
+    <div class="card"><h2>Pool by category</h2>${(() => {
+      const cat = {}; let vis = 0;
+      for (const r of S.records) if (r.shared && r.type === "expense" && !r.billId && r.day >= P.pc.s && r.day <= P.pc.e) { cat[r.cat] = (cat[r.cat] || 0) + r.amount; vis += r.amount; }
+      for (const r of P.theirItems) if (r.type === "expense") { cat[r.cat] = (cat[r.cat] || 0) + r.amount; vis += r.amount; }
+      const hid = Math.max(0, P.spent - vis);
+      const rows = Object.entries(cat).map(([k, v]) => { const c = ALL_CATS[k] || ALL_CATS.other; return { name: c.name, ic: c.ic, v, c: c.c || "#888" }; }).sort((a, b) => b.v - a.v);
+      if (hid > 0.5) rows.push({ name: `@${them} · amount only`, v: hid, c: "#3A3A44" });
+      return P.spent ? donutRows(rows, P.spent, "Spent together") + `<div class="label" style="font-size:12px;margin-top:8px">Your spends, plus @${esc(them)}'s full-detail ones. Their amount-only spends are grouped as one slice.</div>` : `<div class="empty">Shared spends by category show up here.</div>`;
+    })()}</div>`;
 }
 function viewInsights() {
   if (S.link && S.insMode === "us") return viewInsightsUs();
@@ -1703,6 +1728,7 @@ function viewTogether() {
   return panel + `
     <div class="screen ${S.enter ? "enter" : ""}">
       <div class="card"><h2>Shared bills <button class="link-btn" data-act="new-sbill">Add</button></h2>${bills}</div>
+      ${recentShared(P)}
       <div class="card" style="padding:12px"><h2 style="padding:4px 4px 0">Our calendar</h2>
         <div class="cal-head" style="grid-template-columns:repeat(7,1fr)">${WD.map(w => `<span>${w[0]}${w.slice(1, 3).toLowerCase()}</span>`).join("")}</div>
         <div class="cal-grid" style="grid-template-columns:repeat(7,1fr)">${cells}</div>
@@ -1723,7 +1749,7 @@ function viewTogether() {
         ${P.base ? `<div style="display:flex;height:8px;border-radius:99px;overflow:hidden;margin:10px 0 4px;background:var(--surface-2)"><i style="width:${(myC + (P.added[S.user.uid] || 0)) / P.pool * 100}%;background:#4AB6CD"></i><i style="flex:1;background:#9772FF"></i></div>
         <div class="label num" style="font-size:12px;display:flex;justify-content:space-between"><span>You ${Math.round((myC + (P.added[S.user.uid] || 0)) / P.pool * 100)}%</span><span>@${esc(them)} ${100 - Math.round((myC + (P.added[S.user.uid] || 0)) / P.pool * 100)}%</span></div>` : ""}
         <div class="forecast-line"><span class="muted">Shared cycle</span><b>${S.link.cycle && S.link.cycle.day > 1 ? (S.link.cycle.day >= 31 ? "Last day" : ordinal(S.link.cycle.day)) + " to " + (S.link.cycle.day >= 31 ? "day before" : ordinal(S.link.cycle.day - 1)) : "1st to end of month"}</b></div>
-        <div class="label" style="margin-top:10px;font-size:12px">The pool belongs to both of you equally. Shared spends only share each day's total: never what, where or who.</div></div>
+        <div class="label" style="margin-top:10px;font-size:12px">The pool belongs to both of you equally. Shared spends show in full to both of you, unless you pick \u201cAmount only\u201d when adding one. Private spends never show here.</div></div>
       <button class="btn btn-danger" data-act="unlink">Unlink from @${esc(them)}</button>
     </div>`;
 }
@@ -1797,10 +1823,25 @@ function sharedBillSheet(b) {
   });
 }
 // one day of the shared calendar: the combined total, plus only your own shared entries in detail
+function recentShared(P) {
+  const mine = S.records.filter(r => r.shared && !r.billId && (r.type === "expense" || r.type === "income") && r.day >= P.pc.s && r.day <= P.pc.e).map(r => ({ r, h: recRow(r) }));
+  const theirs = P.theirItems.map(r => ({ r, h: partnerRow(r) }));
+  const all = [...mine, ...theirs].sort((a, b) => b.r.ts - a.r.ts), shown = all.slice(0, S.showAllShared ? 200 : 6);
+  const theirVisible = P.theirItems.filter(r => r.type === "expense").reduce((a, r) => a + r.amount, 0);
+  const myOut = S.records.filter(r => r.shared && !r.billId && r.type === "expense" && r.day >= P.pc.s && r.day <= P.pc.e).reduce((a, r) => a + r.amount, 0);
+  const hidden = Math.max(0, P.spent - myOut - theirVisible);
+  return `<div class="card"><h2>Shared spends${all.length > 6 ? ` <button class="link-btn" data-act="all-shared">${S.showAllShared ? "Less" : "See all " + all.length}</button>` : ""}</h2>
+    ${shown.length ? shown.map(x => x.h).join("") : `<div class="empty">Spends you both put on the pool show up here.</div>`}
+    ${hidden > 0.5 ? `<div class="forecast-line"><span class="muted">@${esc(S.link.partner.username)} · amount only this cycle</span><b class="num">−${inr(hidden)}</b></div>` : ""}</div>`;
+}
 function togetherDaySheet(dk) {
   const P = poolState(), date = dkToDate(dk), spent = P.byDay[dk] || 0, added = P.inDay[dk] || 0;
   const mine = S.records.filter(r => r.shared && r.day === dk && (r.type === "expense" || r.type === "income")).sort((a, b) => a.ts - b.ts);
   const myOut = mine.filter(r => r.type === "expense" && !r.billId).reduce((a, r) => a + r.amount, 0);
+  const myIn = mine.filter(r => r.type === "income").reduce((a, r) => a + r.amount, 0);
+  const theirs = P.theirItems.filter(r => r.day === dk);
+  const hiddenOut = Math.max(0, spent - myOut - theirs.filter(r => r.type === "expense").reduce((a, r) => a + r.amount, 0));
+  const hiddenIn = Math.max(0, added - myIn - theirs.filter(r => r.type === "income").reduce((a, r) => a + r.amount, 0));
   const bills = P.bills.filter(b => b.due === dk);
   const daily = P.pool ? (P.pool - P.billsPaid - P.billsDue) / P.pc.days : 0;
   openSheet(`
@@ -1812,8 +1853,9 @@ function togetherDaySheet(dk) {
     ${spent ? `<div class="forecast-line"><span class="muted">You · @${esc(S.link.partner.username)}</span><b class="num">${inr(myOut)} · ${inr(Math.max(0, spent - myOut))}</b></div>` : ""}
     ${daily && spent ? `<div class="label" style="font-size:13px">${spent > daily ? `${inr(spent - daily)} over the even daily share of ${inr(daily)}` : `${inr(daily - spent)} under the even daily share of ${inr(daily)}`}</div>` : ""}
     ${bills.length ? `<div><div class="caps" style="margin-bottom:6px">Shared bills</div>${bills.map(b => `<div class="list-row" style="cursor:default"><span>${esc(b.name)}</span><span class="num">${inr(b.amount)} · ${b.paid ? "paid" : "due"}</span></div>`).join("")}</div>` : ""}
-    <div><div class="caps" style="margin-bottom:6px">Your shared entries</div>${mine.length ? mine.map(recRow).join("") : `<div class="empty" style="padding:8px 0">None from you this day.</div>`}</div>
-    <div class="label" style="font-size:12px">@${esc(S.link.partner.username)}'s entries stay private: you only see their part of the day's total.</div>
+    <div><div class="caps" style="margin-bottom:6px">Shared entries</div>${mine.length || theirs.length ? [...mine.map(r => ({ r, h: recRow(r) })), ...theirs.map(r => ({ r, h: partnerRow(r) }))].sort((a, b) => a.r.ts - b.r.ts).map(x => x.h).join("") : `<div class="empty" style="padding:8px 0">No shared entries this day.</div>`}
+      ${hiddenOut > 0.5 ? `<div class="forecast-line"><span class="muted">@${esc(S.link.partner.username)} · amount only</span><b class="num">−${inr(hiddenOut)}</b></div>` : ""}
+      ${hiddenIn > 0.5 ? `<div class="forecast-line"><span class="muted">@${esc(S.link.partner.username)} added · amount only</span><b class="num" style="color:var(--mint)">+${inr(hiddenIn)}</b></div>` : ""}</div>
     <button class="btn btn-primary" data-act="add-on-day" data-day="${dk}">Add for this day</button>`);
 }
 function photoSheet() {
@@ -1927,7 +1969,7 @@ const accOptions = sel => S.accounts.map(a => `<option value="${esc(a.id)}" ${a.
 
 function recordSheet(rec, presetDay) {
   const editing = !!rec;
-  const st = { type: rec ? rec.type : "expense", cat: rec ? rec.cat : null, shared: rec ? !!rec.shared : !!S.link };
+  const st = { type: rec ? rec.type : "expense", cat: rec ? rec.cat : null, shared: rec ? !!rec.shared : !!S.link, vis: rec && rec.vis === "amount" ? "amount" : "full" };
   const now = rec ? new Date(rec.ts) : presetDay ? (() => { const [y, m, d] = presetDay.split("-").map(Number), n = new Date(); return new Date(y, m - 1, d, n.getHours(), n.getMinutes()); })() : new Date();
   const dateVal = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
   const draw = sh => {
@@ -1939,7 +1981,13 @@ function recordSheet(rec, presetDay) {
     if (shBox) { const inc = st.type === "income"; shBox.hidden = !(S.link && (st.type === "expense" || inc)) || (rec && rec.billId);
       shBox.querySelector("label").textContent = inc ? "Where does it go?" : "Whose money?";
       shBox.querySelector(".seg").innerHTML = `<button type="button" data-sh="1" aria-pressed="${st.shared}">${inc ? "Add to pool" : "Shared pool"}</button><button type="button" data-sh="0" aria-pressed="${!st.shared}">${inc ? "Keep personal" : "Private"}</button>`;
-      shBox.querySelector(".label").textContent = !S.link ? "" : inc ? (st.shared ? `Adds to your pool with @${S.link.partner.username}, so your daily number goes up for both of you. They see the amount, not where it came from.` : "Only you can see this. It goes into your own account.") : st.shared ? `Comes out of your pool with @${S.link.partner.username}. They only see the day's total, never what or where.` : "Only you can see this. It counts against your personal budget."; }
+      const vb = shBox.querySelector("#visBox"), who = S.link ? "@" + S.link.partner.username : "";
+      vb.hidden = !st.shared || !S.link;
+      shBox.querySelector("#visLbl").textContent = `What ${who} sees`;
+      vb.querySelector(".seg").innerHTML = `<button type="button" data-vis="full" aria-pressed="${st.vis === "full"}">Full details</button><button type="button" data-vis="amount" aria-pressed="${st.vis !== "full"}">Amount only</button>`;
+      shBox.querySelector(".label").textContent = !S.link ? "" : !st.shared ? (inc ? "Your own money. It goes into your account and doesn't touch the pool. Nobody else sees it." : "Your own money. It counts against your personal budget only. Nobody else sees it, not even the amount.")
+        : st.vis === "full" ? (inc ? `Adds to the pool for both of you. ${who} sees the amount and the note.` : `Comes out of your pool and lowers what's left for both of you. ${who} sees the amount, category and note.`)
+        : (inc ? `Adds to the pool for both of you. ${who} sees only the amount in the day's total.` : `Comes out of your pool and lowers what's left for both of you. ${who} sees only the amount in the day's total, never what or where.`); }
     sh.querySelector("#accLabel").textContent = st.type === "transfer" ? "From account" : st.type === "income" ? "Into account" : "Paid from";
     sh.querySelector("#catGrid").innerHTML = cats.map(c => `<button type="button" class="cat-pick" data-c="${c.id}" aria-pressed="${st.cat === c.id}"><span class="cat-ic">${c.ic}</span>${esc(c.name)}</button>`).join("");
     validate();
@@ -1958,7 +2006,9 @@ function recordSheet(rec, presetDay) {
     <div id="catBox"><div class="caps" style="margin-bottom:8px">Category</div><div class="cat-grid" id="catGrid"></div></div>
     <div class="row2"><div class="field"><label for="rAcc" id="accLabel">Paid from</label><select class="input" id="rAcc">${accOptions(rec ? rec.acc : (S.accounts[1] || S.accounts[0] || {}).id)}</select></div>
       <div class="field"><label for="rDate">Date</label><input class="input" id="rDate" type="date" value="${dateVal}"></div></div>
-    <div class="field" id="shareBox" hidden><label>Whose money?</label><div class="seg" role="group" aria-label="Shared or private"></div><div class="label" style="margin-top:8px;font-size:12px"></div></div>
+    <div class="field" id="shareBox" hidden><label>Whose money?</label><div class="seg" role="group" aria-label="Shared or private"></div>
+      <div id="visBox" hidden style="margin-top:12px"><label style="display:block;margin-bottom:8px" id="visLbl"></label><div class="seg" role="group" aria-label="What your partner sees"></div></div>
+      <div class="label" style="margin-top:8px;font-size:12px"></div></div>
     <div class="field" id="toBox"><label for="rTo">To account</label><select class="input" id="rTo">${accOptions(rec ? rec.to : (S.accounts[0] || {}).id)}</select></div>
     <div class="field"><label for="rNote">Note (optional)</label><input class="input" id="rNote" maxlength="80" placeholder="e.g. chai at CP" value="${esc(rec ? rec.note : "")}" autocomplete="off"></div>
     <div class="err" id="rErr"></div>
@@ -1967,7 +2017,7 @@ function recordSheet(rec, presetDay) {
     draw(sh);
     sh.querySelector("#typeSeg").addEventListener("click", e => { const b = e.target.closest("[data-t]"); if (!b) return; st.type = b.dataset.t; if (!(st.type === "income" ? INC_CATS : EXP_CATS).some(c => c.id === st.cat)) st.cat = null; draw(sh); });
     sh.querySelector("#catGrid").addEventListener("click", e => { const b = e.target.closest("[data-c]"); if (!b) return; st.cat = b.dataset.c; draw(sh); });
-    sh.querySelector("#shareBox").addEventListener("click", e => { const b = e.target.closest("[data-sh]"); if (!b) return; st.shared = b.dataset.sh === "1"; draw(sh); });
+    sh.querySelector("#shareBox").addEventListener("click", e => { const v = e.target.closest("[data-vis]"); if (v) { st.vis = v.dataset.vis; hap("toggle"); draw(sh); return; } const b = e.target.closest("[data-sh]"); if (!b) return; st.shared = b.dataset.sh === "1"; draw(sh); });
     ["#rAmt", "#rAcc", "#rTo"].forEach(s => sh.querySelector(s).addEventListener("input", validate));
     sh.querySelector("#rSave").addEventListener("click", async () => {
       const amount = parseAmt(sh.querySelector("#rAmt").value);
@@ -1975,7 +2025,7 @@ function recordSheet(rec, presetDay) {
       const base = rec ? new Date(rec.ts) : new Date();
       const d = dv.length === 3 && dv[0] ? new Date(dv[0], dv[1] - 1, dv[2], base.getHours(), base.getMinutes(), base.getSeconds()) : base;
       const r = { id: rec ? rec.id : uid(), type: st.type, amount, cat: st.type === "transfer" ? "transfer" : st.cat, acc: sh.querySelector("#rAcc").value,
-        to: st.type === "transfer" ? sh.querySelector("#rTo").value : null, shared: (st.type === "expense" || st.type === "income") && !!S.link && st.shared, billId: rec && rec.billId ? rec.billId : null, note: sh.querySelector("#rNote").value.trim().slice(0, 80), ts: d.getTime(), month: monthKey(d), day: dayKey(d) };
+        to: st.type === "transfer" ? sh.querySelector("#rTo").value : null, shared: (st.type === "expense" || st.type === "income") && !!S.link && st.shared, vis: st.vis === "full" ? "full" : "amount", billId: rec && rec.billId ? rec.billId : null, note: sh.querySelector("#rNote").value.trim().slice(0, 80), ts: d.getTime(), month: monthKey(d), day: dayKey(d) };
       sh.querySelector("#rSave").disabled = true;
       try { await api.put("records", r); closeSheet(); toast(`${editing ? "Saved" : "Added"} ${inr(amount)}`); const pb = paceInfo(totals(monthRecords(curCycleKey())).spent, overallBudget(), curCycleKey()); hap(r.type === "expense" && pb.status === "over" ? "warn" : "success"); }
       catch (e) { hap("error"); sh.querySelector("#rErr").textContent = "Couldn't save. Check your internet and try again."; validate(); }
@@ -2211,6 +2261,7 @@ document.addEventListener("click", async e => {
   switch (act) {
     case "sheet-close": closeSheet(); break;
     case "tday": togetherDaySheet(t.dataset.day); break;
+    case "all-shared": S.showAllShared = !S.showAllShared; render(); break;
     case "ins-mode": S.insMode = t.dataset.m; S.enter = true; try { localStorage.setItem("kb-ins", S.insMode); } catch (e) {} render(); window.scrollTo(0, 0); break;
     case "prev": shiftMonth(-1); break;
     case "next": shiftMonth(1); break;
