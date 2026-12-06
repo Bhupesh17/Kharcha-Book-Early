@@ -109,6 +109,9 @@ img.avatar { display: block; border-radius: 50%; object-fit: cover; }
 .phone-wrap input { border: 0; background: transparent; padding: 14px 16px 14px 4px; flex: 1; font-size: 16px; outline: none; }
 .phone-wrap:focus-within { border-color: #1A6E82; }
 .sheet > * { flex-shrink: 0; }
+.bill-open { background: none; border: 0; padding: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; min-width: 0; }
+.bill-open .pen { opacity: .45; display: inline-flex; vertical-align: middle; }
+.bill-open .pen svg { width: 14px; height: 14px; }
 .row2 > [hidden] { display: none; }
 .row2:has(> [hidden]) { grid-template-columns: 1fr; }
 .ins-seg { margin-bottom: 14px; }
@@ -1732,7 +1735,7 @@ function viewTogether() {
   const bills = P.bills.length ? `<div class="vline">${P.bills.map((b, i) => {
     const cat = ALL_CATS[b.cat] || ALL_CATS.other, late = !b.paid && b.due < todayK;
     return `<div class="vitem"><span class="no num">${pad(i + 1)}</span><div class="ic">${blob(BLOB_KINDS[(i + 1) % 4], b.paid ? "gray" : late ? "pink" : "lime")}<span>${cat.ic}</span></div>
-      <div><div class="t1">${esc(b.name)}</div><div class="t2 num" style="${late ? "color:var(--pink)" : ""}">${inr(b.amount)} · ${b.paid ? "paid" : (late ? "overdue since " : "due ") + fmtDay(b.due)}</div></div>
+      <button class="bill-open" data-act="edit-sbill" data-id="${esc(b.id)}" aria-label="Edit ${esc(b.name)}"><div class="t1">${esc(b.name)} <span class="pen" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="M13.5 6.5l4 4"/></svg></span></div><div class="t2 num" style="${late ? "color:var(--pink)" : ""}">${inr(b.amount)} · ${b.paid ? "paid" : (late ? "overdue since " : "due ") + fmtDay(b.due)}${b.fixed === false ? " · one-time" : ""}</div></button>
       ${b.paid ? `<button class="btn btn-ghost btn-sm" data-act="edit-sbill" data-id="${esc(b.id)}">Edit</button>` : `<button class="btn btn-primary btn-sm" data-act="pay-sbill" data-id="${esc(b.id)}">Paid</button>`}</div>`; }).join("")}</div>`
     : `<div class="empty">Add rent, electricity, Wi-Fi: bills you share. They're set aside from the pool before your daily number is worked out.</div>`;
   const og = ourGrid(P, false), cells = og.html;
@@ -1740,7 +1743,7 @@ function viewTogether() {
   const avg = P.day ? P.spent / P.day : 0, proj = P.spent + avg * (P.daysLeft - 1) + P.billsPaid + P.billsDue, diff = P.pool - proj;
   return panel + `
     <div class="screen ${S.enter ? "enter" : ""}">
-      <div class="card"><h2>Shared bills <button class="link-btn" data-act="new-sbill">Add</button></h2>${bills}</div>
+      <div class="card"><h2>Shared bills <button class="link-btn" data-act="new-sbill">Add</button></h2>${bills}${P.bills.length ? `<div class="label" style="font-size:12px;margin-top:10px">Tap a bill's name to edit, undo a payment or delete it.</div>` : ""}</div>
       ${recentShared(P)}
       <div class="card" style="padding:12px"><h2 style="padding:4px 4px 0">Our calendar</h2>
         <div class="cal-head" style="grid-template-columns:repeat(7,1fr)">${WD.map(w => `<span>${w[0]}${w.slice(1, 3).toLowerCase()}</span>`).join("")}</div>
@@ -1810,6 +1813,7 @@ function sharedBillSheet(b) {
     <div class="field"><label for="sbCat">Category</label><select class="input" id="sbCat">${EXP_CATS.map(c => `<option value="${c.id}" ${(b ? b.cat : "rent") === c.id ? "selected" : ""}>${c.name}</option>`).join("")}</select></div>
     <div class="err" id="sbErr"></div>
     <button class="btn btn-primary" id="sbSave">Save</button>
+    ${editing && (b.paid || {})[pc.k] ? `<button class="btn btn-ghost" id="sbUnpay">Mark as not paid this cycle</button>` : ""}
     ${editing ? `<button class="btn btn-danger" id="sbDel">Delete bill</button>` : ""}`, sh => {
     const draw = () => {
       sh.querySelector("#sbFix").innerHTML = `<button type="button" data-fx="1" aria-pressed="${fixed}">Every month</button><button type="button" data-fx="0" aria-pressed="${!fixed}">This cycle only</button>`;
@@ -1833,7 +1837,19 @@ function sharedBillSheet(b) {
       try { await api.putBill(S.link.id, out); closeSheet(); hap("success"); toast("Saved"); }
       catch (e) { sh.querySelector("#sbErr").textContent = "Couldn't save. Check your internet and try again."; hap("error"); }
     });
-    if (editing) sh.querySelector("#sbDel").addEventListener("click", async () => { await api.delBill(S.link.id, b.id); hap("warn"); closeSheet(); toast("Deleted"); });
+    const myPayments = () => S.shared.filter(r => r.billId === b.id && r.day >= pc.s && r.day <= pc.e);
+    const un = sh.querySelector("#sbUnpay");
+    if (un) un.addEventListener("click", async () => {
+      const paid = { ...(b.paid || {}) }; delete paid[pc.k];
+      try { await api.putBill(S.link.id, { ...b, paid }); for (const r of myPayments()) await api.del("records", r.id); hap("toggle"); closeSheet(); toast(`${b.name} marked as not paid`); }
+      catch (e) { sh.querySelector("#sbErr").textContent = "Couldn't update. Check your internet and try again."; hap("error"); }
+    });
+    if (editing) { const del = sh.querySelector("#sbDel"); let armed = false;
+      del.addEventListener("click", async () => {
+        if (!armed) { armed = true; del.textContent = "Tap again to delete"; hap("warn"); setTimeout(() => { armed = false; if (del.isConnected) del.textContent = "Delete bill"; }, 3000); return; }
+        try { await api.delBill(S.link.id, b.id); for (const r of S.shared.filter(r => r.billId === b.id)) await api.del("records", r.id); hap("warn"); closeSheet(); toast(`${b.name} deleted`); }
+        catch (e) { sh.querySelector("#sbErr").textContent = "Couldn't delete. Check your internet and try again."; hap("error"); }
+      }); }
   });
 }
 // one day of the shared calendar: the combined total, plus only your own shared entries in detail
