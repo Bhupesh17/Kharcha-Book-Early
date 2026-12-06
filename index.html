@@ -887,16 +887,20 @@ function poolState() {
   if (!S.link) return null;
   const pc = poolCycle(), todayK = dayKey(new Date());
   const contrib = S.link.contrib || {}, me = S.user.uid, them = S.link.partner.uid;
-  const mine = S.summaries[me], theirs = S.summaries[them];
+  const mine = buildSummary(), theirs = S.summaries[them];
   const ok = x => x && x.cs === pc.s;
-  const byDay = {}, inDay = {}, added = {};
+  const byDay = {}, inDay = {}, added = {}, dayOut = {};
+  let hiddenOut = 0, hiddenIn = 0;
   for (const [who, x] of [[me, mine], [them, theirs]]) if (ok(x)) {
+    hiddenOut += Number(x.hid) || 0; hiddenIn += Number(x.hidIn) || 0;
+    dayOut[who] = Object.values(x.byDay || {}).reduce((a, b) => a + b, 0);
     for (const [d, v] of Object.entries(x.byDay || {})) byDay[d] = (byDay[d] || 0) + v;
     for (const [d, v] of Object.entries(x.inDay || {})) { inDay[d] = (inDay[d] || 0) + v; added[who] = (added[who] || 0) + v; }
   }
   const base = (Number(contrib[me]) || 0) + (Number(contrib[them]) || 0), addedTotal = (added[me] || 0) + (added[them] || 0);
-  const pool = base + addedTotal;
-  const spent = Object.values(byDay).reduce((a, b) => a + b, 0);
+  const pool = base + addedTotal + hiddenIn;
+  // hidden spends count against the pool but sit on no day and carry no name
+  const spent = Object.values(byDay).reduce((a, b) => a + b, 0) + hiddenOut;
   const bills = S.bills.filter(b => billInCycle(b, pc)).map(b => ({ ...b, base: b.amount, amount: billAmt(b, pc), due: billDue(b, pc), paid: !!(b.paid || {})[pc.k] })).filter(b => b.due).sort((a, b) => a.due < b.due ? -1 : 1);
   const billsPaid = bills.filter(b => b.paid).reduce((a, b) => a + b.amount, 0), billsDue = bills.filter(b => !b.paid).reduce((a, b) => a + b.amount, 0);
   const left = pool - spent - billsPaid, free = left - billsDue;
@@ -905,27 +909,11 @@ function poolState() {
   const everyday = pool - billsPaid - billsDue;
   const status = pool <= 0 ? null : free < 0 ? "over" : (spent / Math.max(1, everyday)) - day / pc.days > .1 ? "fast" : "ok";
   const theirItems = ok(theirs) && Array.isArray(theirs.items) ? theirs.items : [];
-  return { pc, pool, base, added, addedTotal, inDay, theirItems, theirs: ok(theirs) ? theirs : null, contrib, spent, byDay, bills, billsPaid, billsDue, left, free, perDay, day, daysLeft, status, waiting: !ok(theirs), mineOk: ok(mine), todaySpent: byDay[todayK] || 0, series: seriesFor(byDay, pc) };
+  return { pc, pool, base, added, addedTotal: addedTotal + hiddenIn, hiddenOut, hiddenIn, myDayOut: dayOut[me] || 0, theirDayOut: dayOut[them] || 0, inDay, theirItems, theirs: ok(theirs) ? theirs : null, contrib, spent, byDay, bills, billsPaid, billsDue, left, free, perDay, day, daysLeft, status, waiting: !ok(theirs), mineOk: ok(mine), todaySpent: byDay[todayK] || 0, series: seriesFor(byDay, pc) };
 }
 function publish() {
   if (!S.link || !S.user) return;
-  // shared-pool daily totals leave this phone, plus full details only for entries marked "Full details"
-  const pc = poolCycle(), byDay = {}, inDay = {};
-  for (const r of S.shared) if (r.shared && !r.billId && r.day >= pc.s && r.day <= pc.e) {
-    const m = r.type === "expense" ? byDay : r.type === "income" ? inDay : null;
-    if (m) m[r.day] = Math.round(((m[r.day] || 0) + r.amount) * 100) / 100;
-  }
-  // one total per past shared cycle, so the "last 6 cycles" trend works straight away
-  const hist = {}; let q = pc;
-  for (let i = 0; i < 5; i++) {
-    q = poolCycle(addDaysK(q.s, -1)); let t = 0;
-    for (const r of S.shared) if (r.shared && r.type === "expense" && !r.billId && r.day >= q.s && r.day <= q.e) t += r.amount;
-    hist[q.s] = Math.round(t);
-  }
-  // entries marked "Full details" travel with their category and note; "Amount only" ones never leave the phone
-  const items = S.shared.filter(r => r.shared && r.vis !== "amount" && !r.billId && (r.type === "expense" || r.type === "income") && r.day >= pc.s && r.day <= pc.e)
-    .map(r => ({ id: r.id, type: r.type, amount: r.amount, cat: r.cat, note: r.note || "", day: r.day, ts: r.ts }));
-  const data = { cs: pc.s, ce: pc.e, byDay, inDay, hist, items, ts: Date.now() };
+  const data = buildSummary();
   const sig = JSON.stringify({ ...data, ts: 0, l: S.link.id });
   if (sig === lastPub) return;
   lastPub = sig;
@@ -933,6 +921,27 @@ function publish() {
   const lid = S.link.id, who = S.user.uid;
   publish.go = () => { publish.go = null; if (!S.user || S.user.uid !== who || !S.link || S.link.id !== lid) return; api.publishSummary(lid, "cur", data).catch(() => { lastPub = ""; }); };
   publish.t = setTimeout(() => publish.go && publish.go(), 800);
+}
+// what this phone shares: daily totals, full details only for "Full details" entries, hidden ones as one undated total
+function buildSummary() {
+  const pc = poolCycle(), byDay = {}, inDay = {};
+  let hid = 0, hidIn = 0;
+  for (const r of S.shared) if (r.shared && !r.billId && r.day >= pc.s && r.day <= pc.e) {
+    if (r.vis === "hidden") { if (r.type === "expense") hid += r.amount; else if (r.type === "income") hidIn += r.amount; continue; }
+    const m = r.type === "expense" ? byDay : r.type === "income" ? inDay : null;
+    if (m) m[r.day] = Math.round(((m[r.day] || 0) + r.amount) * 100) / 100;
+  }
+  // one total per past shared cycle, so the "last 6 cycles" trend works straight away
+  const hist = {}; let q = pc;
+  for (let i = 0; i < 5; i++) {
+    q = poolCycle(addDaysK(q.s, -1)); let t = 0;
+    for (const r of S.shared) if (r.shared && r.type === "expense" && !r.billId && r.vis !== "hidden" && r.day >= q.s && r.day <= q.e) t += r.amount;
+    hist[q.s] = Math.round(t);
+  }
+  // entries marked "Full details" travel with their category and note; "Amount only" ones never leave the phone
+  const items = S.shared.filter(r => r.shared && r.vis !== "amount" && r.vis !== "hidden" && !r.billId && (r.type === "expense" || r.type === "income") && r.day >= pc.s && r.day <= pc.e)
+    .map(r => ({ id: r.id, type: r.type, amount: r.amount, cat: r.cat, note: r.note || "", day: r.day, ts: r.ts }));
+  return { cs: pc.s, ce: pc.e, byDay, inDay, hid: Math.round(hid * 100) / 100, hidIn: Math.round(hidIn * 100) / 100, hist, items, ts: Date.now() };
 }
 // send any waiting update straight away when the app is closed or put in the background
 function flushPublish() { if (publish.go) { clearTimeout(publish.t); publish.go(); } }
@@ -1213,7 +1222,7 @@ function recRow(r) {
   const sub = r.shared ? "Pool" : r.type === "transfer" ? `${esc(acc ? acc.name : "?")} → ${esc(to ? to.name : "?")}` : esc(acc ? acc.name : "");
   const time = new Date(r.ts).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" });
   return `<button class="rec" data-act="edit-rec" data-id="${esc(r.id)}"><div class="cat-ic">${c.ic}</div>
-    <div><div class="t1">${esc(r.note || c.name)}</div><div class="t2">${r.shared ? `<span style="color:#4AB6CD">${S.link && r.vis === "amount" && !r.billId ? "Shared · amount only · " : "Shared · "}</span>` : ""}${r.note ? esc(c.name) + " · " : ""}${sub}</div></div>
+    <div><div class="t1">${esc(r.note || c.name)}</div><div class="t2">${r.shared ? `<span style="color:#4AB6CD">${S.link && r.vis === "hidden" && !r.billId ? "Shared · hidden · " : S.link && r.vis === "amount" && !r.billId ? "Shared · amount only · " : "Shared · "}</span>` : ""}${r.note ? esc(c.name) + " · " : ""}${sub}</div></div>
     <div class="a num ${r.type === "income" ? "amt-inc" : "amt-exp"}">${sign}${inr(r.amount)}<small>${time}</small></div></button>`;
 }
 
@@ -1399,7 +1408,7 @@ function viewUsMonth() {
 }
 function viewUsCycles() {
   const P = poolState(), hist = {};
-  for (const x of [S.summaries[S.user.uid], S.summaries[S.link.partner.uid]]) if (x && x.hist) for (const [k, v] of Object.entries(x.hist)) hist[k] = (hist[k] || 0) + v;
+  for (const x of [buildSummary(), S.summaries[S.link.partner.uid]]) if (x && x.hist) for (const [k, v] of Object.entries(x.hist)) hist[k] = (hist[k] || 0) + v;
   const list = [...Object.keys(hist).sort().map(k => ({ k, v: hist[k], cur: false })), { k: P.pc.s, v: P.spent, cur: true }];
   const max = Math.max(1, ...list.map(o => o.v)), past = list.filter(o => !o.cur && o.v > 0);
   const avg = past.length ? past.reduce((a, o) => a + o.v, 0) / past.length : 0, hi = list.reduce((a, o) => o.v > a.v ? o : a, list[0]);
@@ -1574,7 +1583,7 @@ function viewInsightsUs() {
   if (!P.pool) return insSwitch() + `<div class="card"><h2>Together insights</h2><div class="empty">Add your monthly contributions in Together first. Your shared story shows up here once the pool is set.</div></div>`;
   const upto = Math.max(1, Math.min(P.pc.days, daysBetween(P.pc.s, todayK) + 1)), cyc = `${fmtDay(P.pc.s)} – ${fmtDay(P.pc.e)}`;
   // last cycles: both phones send one total per past cycle
-  const hist = {}; for (const x of [S.summaries[S.user.uid], S.summaries[S.link.partner.uid]]) if (x && x.hist) for (const [k, v] of Object.entries(x.hist)) hist[k] = (hist[k] || 0) + v;
+  const hist = {}; for (const x of [buildSummary(), S.summaries[S.link.partner.uid]]) if (x && x.hist) for (const [k, v] of Object.entries(x.hist)) hist[k] = (hist[k] || 0) + v;
   const prevK = Object.keys(hist).sort().pop(), prev = prevK ? hist[prevK] : 0;
   const diff = prev > 0 ? (P.spent - prev) / prev : null;
   const days = Array.from({ length: upto }, (_, i) => addDaysK(P.pc.s, i));
@@ -1622,11 +1631,12 @@ function viewInsightsUs() {
       <div class="label" style="margin-top:10px;font-size:12px">Shared everyday spends per cycle, not counting bills.</div>` : `<div class="empty">Your trend builds up as you share spends.</div>`}</div>
     <div class="card"><h2>Pool by category</h2>${(() => {
       const cat = {}; let vis = 0;
-      for (const r of S.shared) if (r.shared && r.type === "expense" && !r.billId && r.day >= P.pc.s && r.day <= P.pc.e) { cat[r.cat] = (cat[r.cat] || 0) + r.amount; vis += r.amount; }
+      for (const r of S.shared) if (r.shared && r.type === "expense" && !r.billId && r.vis !== "hidden" && r.day >= P.pc.s && r.day <= P.pc.e) { cat[r.cat] = (cat[r.cat] || 0) + r.amount; vis += r.amount; }
       for (const r of P.theirItems) if (r.type === "expense") { cat[r.cat] = (cat[r.cat] || 0) + r.amount; vis += r.amount; }
-      const hid = Math.max(0, P.spent - vis);
+      const theirVis = P.theirItems.filter(r => r.type === "expense").reduce((a, r) => a + r.amount, 0), hid = Math.max(0, P.theirDayOut - theirVis);
       const rows = Object.entries(cat).map(([k, v]) => { const c = ALL_CATS[k] || ALL_CATS.other; return { name: c.name, ic: c.ic, v, c: c.c || "#888" }; }).sort((a, b) => b.v - a.v);
       if (hid > 0.5) rows.push({ name: `@${them} · amount only`, v: hid, c: "#3A3A44" });
+      if (P.hiddenOut > 0.5) rows.push({ name: "Hidden pool spends", v: P.hiddenOut, c: "#26262C" });
       return P.spent ? donutRows(rows, P.spent, "Spent together") + `<div class="label" style="font-size:12px;margin-top:8px">Your spends, plus @${esc(them)}'s full-detail ones. Their amount-only spends are grouped as one slice.</div>` : `<div class="empty">Shared spends by category show up here.</div>`;
     })()}</div>`;
 }
@@ -1747,7 +1757,8 @@ function viewTogether() {
       <div class="card"><h2>Our pool <button class="link-btn" data-act="pool-settings">Edit</button></h2>
         <div class="forecast-line"><span class="muted">You (@${esc(me)}) · monthly</span><b class="num">${myC ? inr(myC) : "Not set"}</b></div>
         <div class="forecast-line"><span class="muted">@${esc(them)} · monthly</span><b class="num">${theirC ? inr(theirC) : "Not set"}</b></div>
-        ${P.addedTotal ? `<div class="forecast-line"><span class="muted">Added this cycle · you ${inr(P.added[S.user.uid] || 0)} · @${esc(them)} ${inr(P.added[S.link.partner.uid] || 0)}</span><b class="num" style="color:#4AB6CD">+${inr(P.addedTotal)}</b></div>` : ""}
+        ${P.addedTotal - P.hiddenIn ? `<div class="forecast-line"><span class="muted">Added this cycle · you ${inr(P.added[S.user.uid] || 0)} · @${esc(them)} ${inr(P.added[S.link.partner.uid] || 0)}</span><b class="num" style="color:#4AB6CD">+${inr(P.addedTotal - P.hiddenIn)}</b></div>` : ""}
+        ${P.hiddenIn ? `<div class="forecast-line"><span class="muted">Hidden pool money</span><b class="num" style="color:#4AB6CD">+${inr(P.hiddenIn)}</b></div>` : ""}
         <div class="forecast-line"><span>Pool this cycle</span><b class="num" style="font-size:18px">${inr(P.pool)}</b></div>
         ${P.base ? `<div style="display:flex;height:8px;border-radius:99px;overflow:hidden;margin:10px 0 4px;background:var(--surface-2)"><i style="width:${(myC + (P.added[S.user.uid] || 0)) / P.pool * 100}%;background:#4AB6CD"></i><i style="flex:1;background:#9772FF"></i></div>
         <div class="label num" style="font-size:12px;display:flex;justify-content:space-between"><span>You ${Math.round((myC + (P.added[S.user.uid] || 0)) / P.pool * 100)}%</span><span>@${esc(them)} ${100 - Math.round((myC + (P.added[S.user.uid] || 0)) / P.pool * 100)}%</span></div>` : ""}
@@ -1831,15 +1842,17 @@ function recentShared(P) {
   const theirs = P.theirItems.map(r => ({ r, h: partnerRow(r) }));
   const all = [...mine, ...theirs].sort((a, b) => b.r.ts - a.r.ts), shown = all.slice(0, S.showAllShared ? 200 : 6);
   const theirVisible = P.theirItems.filter(r => r.type === "expense").reduce((a, r) => a + r.amount, 0);
-  const myOut = S.shared.filter(r => r.shared && !r.billId && r.type === "expense" && r.day >= P.pc.s && r.day <= P.pc.e).reduce((a, r) => a + r.amount, 0);
-  const hidden = Math.max(0, P.spent - myOut - theirVisible);
+  const amountOnly = Math.max(0, P.theirDayOut - theirVisible);
   return `<div class="card"><h2>Shared spends${all.length > 6 ? ` <button class="link-btn" data-act="all-shared">${S.showAllShared ? "Less" : "See all " + all.length}</button>` : ""}</h2>
     ${shown.length ? shown.map(x => x.h).join("") : `<div class="empty">Spends you both put on the pool show up here.</div>`}
-    ${hidden > 0.5 ? `<div class="forecast-line"><span class="muted">@${esc(S.link.partner.username)} · amount only this cycle</span><b class="num">−${inr(hidden)}</b></div>` : ""}</div>`;
+    ${amountOnly > 0.5 ? `<div class="forecast-line"><span class="muted">@${esc(S.link.partner.username)} · amount only this cycle</span><b class="num">−${inr(amountOnly)}</b></div>` : ""}
+    ${P.hiddenOut > 0.5 ? `<div class="forecast-line"><span class="muted">Hidden pool spends · this cycle</span><b class="num">−${inr(P.hiddenOut)}</b></div>` : ""}
+    ${P.hiddenIn > 0.5 ? `<div class="forecast-line"><span class="muted">Hidden pool money · this cycle</span><b class="num" style="color:var(--mint)">+${inr(P.hiddenIn)}</b></div>` : ""}
+    ${P.hiddenOut > 0.5 || P.hiddenIn > 0.5 ? `<div class="label" style="font-size:12px;margin-top:6px">Hidden entries count in the pool but show no name, date or note${S.shared.some(r => r.vis === "hidden") ? ". Any of yours are in the list above, marked hidden, so you can edit them." : "."}</div>` : ""}</div>`;
 }
 function togetherDaySheet(dk) {
   const P = poolState(), date = dkToDate(dk), spent = P.byDay[dk] || 0, added = P.inDay[dk] || 0;
-  const mine = S.shared.filter(r => r.shared && r.day === dk && (r.type === "expense" || r.type === "income")).sort((a, b) => a.ts - b.ts);
+  const mine = S.shared.filter(r => r.shared && r.vis !== "hidden" && r.day === dk && (r.type === "expense" || r.type === "income")).sort((a, b) => a.ts - b.ts);
   const myOut = mine.filter(r => r.type === "expense" && !r.billId).reduce((a, r) => a + r.amount, 0);
   const myIn = mine.filter(r => r.type === "income").reduce((a, r) => a + r.amount, 0);
   const theirs = P.theirItems.filter(r => r.day === dk);
@@ -1973,7 +1986,7 @@ const accOptions = sel => S.accounts.map(a => `<option value="${esc(a.id)}" ${a.
 function inPool() { return !!S.link && (S.tab === "together" || (S.tab === "calendar" && S.calWho === "us") || (S.tab === "insights" && S.insMode === "us")); }
 function recordSheet(rec, presetDay, poolCtx) {
   const editing = !!rec, pool = rec ? !!rec.shared : !!poolCtx && !!S.link;
-  const st = { type: rec ? rec.type : "expense", cat: rec ? rec.cat : null, shared: pool, vis: rec && rec.vis === "amount" ? "amount" : "full" };
+  const st = { type: rec ? rec.type : "expense", cat: rec ? rec.cat : null, shared: pool, vis: rec && (rec.vis === "amount" || rec.vis === "hidden") ? rec.vis : "full" };
   const now = rec ? new Date(rec.ts) : presetDay ? (() => { const [y, m, d] = presetDay.split("-").map(Number), n = new Date(); return new Date(y, m - 1, d, n.getHours(), n.getMinutes()); })() : new Date();
   const dateVal = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
   const draw = sh => {
@@ -1987,8 +2000,8 @@ function recordSheet(rec, presetDay, poolCtx) {
       const vb = shBox.querySelector("#visBox"), who = S.link ? "@" + S.link.partner.username : "";
       vb.hidden = false; vb.style.marginTop = "0";
       shBox.querySelector("#visLbl").textContent = `What ${who} sees`;
-      vb.querySelector(".seg").innerHTML = `<button type="button" data-vis="full" aria-pressed="${st.vis === "full"}">Full details</button><button type="button" data-vis="amount" aria-pressed="${st.vis !== "full"}">Amount only</button>`;
-      shBox.querySelector(".label").textContent = !S.link ? "" : st.vis === "full" ? (inc ? `Adds to the pool for both of you. ${who} sees the amount and the note.` : `Comes out of your pool and lowers what's left for both of you. ${who} sees the amount, category and note.`)
+      vb.querySelector(".seg").innerHTML = `<button type="button" data-vis="full" aria-pressed="${st.vis === "full"}">Full details</button><button type="button" data-vis="amount" aria-pressed="${st.vis === "amount"}">Amount only</button><button type="button" data-vis="hidden" aria-pressed="${st.vis === "hidden"}">Hidden</button>`;
+      shBox.querySelector(".label").textContent = !S.link ? "" : st.vis === "hidden" ? (inc ? `Adds to the pool for both of you. ${who} only sees it inside "Hidden pool money": no name, no date, no note.` : `Comes out of the pool and lowers what's left and safe-to-spend for both of you. ${who} only sees it inside "Hidden pool spends": no name, no date, no note.`) : st.vis === "full" ? (inc ? `Adds to the pool for both of you. ${who} sees the amount and the note.` : `Comes out of your pool and lowers what's left for both of you. ${who} sees the amount, category and note.`)
         : (inc ? `Adds to the pool for both of you. ${who} sees only the amount in the day's total.` : `Comes out of your pool and lowers what's left for both of you. ${who} sees only the amount in the day's total, never what or where.`); }
     sh.querySelector("#accLabel").textContent = st.type === "transfer" ? "From account" : st.type === "income" ? "Into account" : "Paid from";
     sh.querySelector("#catGrid").innerHTML = cats.map(c => `<button type="button" class="cat-pick" data-c="${c.id}" aria-pressed="${st.cat === c.id}"><span class="cat-ic">${c.ic}</span>${esc(c.name)}</button>`).join("");
@@ -2028,7 +2041,7 @@ function recordSheet(rec, presetDay, poolCtx) {
       const base = rec ? new Date(rec.ts) : new Date();
       const d = dv.length === 3 && dv[0] ? new Date(dv[0], dv[1] - 1, dv[2], base.getHours(), base.getMinutes(), base.getSeconds()) : base;
       const r = { id: rec ? rec.id : uid(), type: st.type, amount, cat: st.type === "transfer" ? "transfer" : st.cat, acc: pool ? null : sh.querySelector("#rAcc").value,
-        to: st.type === "transfer" && !pool ? sh.querySelector("#rTo").value : null, shared: pool && (st.type === "expense" || st.type === "income"), vis: st.vis === "full" ? "full" : "amount", billId: rec && rec.billId ? rec.billId : null, note: sh.querySelector("#rNote").value.trim().slice(0, 80), ts: d.getTime(), month: monthKey(d), day: dayKey(d) };
+        to: st.type === "transfer" && !pool ? sh.querySelector("#rTo").value : null, shared: pool && (st.type === "expense" || st.type === "income"), vis: ["full", "amount", "hidden"].includes(st.vis) ? st.vis : "full", billId: rec && rec.billId ? rec.billId : null, note: sh.querySelector("#rNote").value.trim().slice(0, 80), ts: d.getTime(), month: monthKey(d), day: dayKey(d) };
       sh.querySelector("#rSave").disabled = true;
       if (pool) { try { await api.put("records", r); closeSheet(); toast(`${editing ? "Saved" : r.type === "income" ? "Added to pool" : "Added"} ${inr(amount)}`); hap("success"); } catch (e) { hap("error"); sh.querySelector("#rErr").textContent = "Couldn't save. Check your internet and try again."; validate(); } return; }
       try { await api.put("records", r); closeSheet(); toast(`${editing ? "Saved" : "Added"} ${inr(amount)}`); const pb = paceInfo(totals(monthRecords(curCycleKey())).spent, overallBudget(), curCycleKey()); hap(r.type === "expense" && pb.status === "over" ? "warn" : "success"); }
