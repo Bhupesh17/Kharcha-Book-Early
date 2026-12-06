@@ -109,6 +109,8 @@ img.avatar { display: block; border-radius: 50%; object-fit: cover; }
 .phone-wrap input { border: 0; background: transparent; padding: 14px 16px 14px 4px; flex: 1; font-size: 16px; outline: none; }
 .phone-wrap:focus-within { border-color: #1A6E82; }
 .sheet > * { flex-shrink: 0; }
+.row2 > [hidden] { display: none; }
+.row2:has(> [hidden]) { grid-template-columns: 1fr; }
 .ins-seg { margin-bottom: 14px; }
 .ins-seg button { padding: 11px; font-size: 14px; }
 .btn { border: 0; border-radius: 999px; padding: 15px 20px; font-weight: 600; font-size: 15px; width: 100%; overflow: hidden; }
@@ -708,7 +710,7 @@ const S = {
   link: null, requests: { incoming: [], outgoing: [] }, summaries: {},
   tab: "home", month: (() => { const d = new Date(); d.setDate(1); return d; })(),
   filter: { q: "", cat: "all", type: "all", acc: "all" },
-  notes: [], calMode: "month", selDay: null, navigated: false, bills: [], photos: {}, calWho: (() => { try { return localStorage.getItem("kb-calwho") || "me"; } catch (e) { return "me"; } })(), insMode: (() => { try { return localStorage.getItem("kb-ins") || "me"; } catch (e) { return "me"; } })(), enter: true, homeDay: null,
+  notes: [], all: [], shared: [], calMode: "month", selDay: null, navigated: false, bills: [], photos: {}, calWho: (() => { try { return localStorage.getItem("kb-calwho") || "me"; } catch (e) { return "me"; } })(), insMode: (() => { try { return localStorage.getItem("kb-ins") || "me"; } catch (e) { return "me"; } })(), enter: true, homeDay: null,
   authStep: "signin", signup: { phone: "", password: "", username: "" },
 };
 let unsubs = [], unsubSum = null, seeded = false, lastPub = "";
@@ -716,7 +718,8 @@ let unsubs = [], unsubSum = null, seeded = false, lastPub = "";
 function startData() {
   stopData();
   let gotAcc = false;
-  unsubs.push(api.watchCol("records", v => { S.records = v; publish(); render(); }));
+  // personal and shared entries live apart: personal screens only ever see S.records, Together only S.shared
+  unsubs.push(api.watchCol("records", v => { S.all = v; S.records = v.filter(r => !r.shared); S.shared = v.filter(r => r.shared); publish(); render(); }));
   unsubs.push(api.watchCol("accounts", v => {
     S.accounts = v.sort((a, b) => (a.order || 0) - (b.order || 0));
     if (!gotAcc) { gotAcc = true; if (!v.length && !seeded) { seeded = true; seedAccounts(); } }
@@ -908,7 +911,7 @@ function publish() {
   if (!S.link || !S.user) return;
   // shared-pool daily totals leave this phone, plus full details only for entries marked "Full details"
   const pc = poolCycle(), byDay = {}, inDay = {};
-  for (const r of S.records) if (r.shared && !r.billId && r.day >= pc.s && r.day <= pc.e) {
+  for (const r of S.shared) if (r.shared && !r.billId && r.day >= pc.s && r.day <= pc.e) {
     const m = r.type === "expense" ? byDay : r.type === "income" ? inDay : null;
     if (m) m[r.day] = Math.round(((m[r.day] || 0) + r.amount) * 100) / 100;
   }
@@ -916,11 +919,11 @@ function publish() {
   const hist = {}; let q = pc;
   for (let i = 0; i < 5; i++) {
     q = poolCycle(addDaysK(q.s, -1)); let t = 0;
-    for (const r of S.records) if (r.shared && r.type === "expense" && !r.billId && r.day >= q.s && r.day <= q.e) t += r.amount;
+    for (const r of S.shared) if (r.shared && r.type === "expense" && !r.billId && r.day >= q.s && r.day <= q.e) t += r.amount;
     hist[q.s] = Math.round(t);
   }
   // entries marked "Full details" travel with their category and note; "Amount only" ones never leave the phone
-  const items = S.records.filter(r => r.shared && r.vis !== "amount" && !r.billId && (r.type === "expense" || r.type === "income") && r.day >= pc.s && r.day <= pc.e)
+  const items = S.shared.filter(r => r.shared && r.vis !== "amount" && !r.billId && (r.type === "expense" || r.type === "income") && r.day >= pc.s && r.day <= pc.e)
     .map(r => ({ id: r.id, type: r.type, amount: r.amount, cat: r.cat, note: r.note || "", day: r.day, ts: r.ts }));
   const data = { cs: pc.s, ce: pc.e, byDay, inDay, hist, items, ts: Date.now() };
   const sig = JSON.stringify({ ...data, ts: 0, l: S.link.id });
@@ -1207,7 +1210,7 @@ function partnerRow(r) {
 function recRow(r) {
   const c = catOf(r), acc = S.accounts.find(a => a.id === r.acc), to = S.accounts.find(a => a.id === r.to);
   const sign = r.type === "income" ? "+" : r.type === "expense" ? "−" : "";
-  const sub = r.type === "transfer" ? `${esc(acc ? acc.name : "?")} → ${esc(to ? to.name : "?")}` : esc(acc ? acc.name : "");
+  const sub = r.shared ? "Pool" : r.type === "transfer" ? `${esc(acc ? acc.name : "?")} → ${esc(to ? to.name : "?")}` : esc(acc ? acc.name : "");
   const time = new Date(r.ts).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" });
   return `<button class="rec" data-act="edit-rec" data-id="${esc(r.id)}"><div class="cat-ic">${c.ic}</div>
     <div><div class="t1">${esc(r.note || c.name)}</div><div class="t2">${r.shared ? `<span style="color:#4AB6CD">${S.link && r.vis === "amount" && !r.billId ? "Shared · amount only · " : "Shared · "}</span>` : ""}${r.note ? esc(c.name) + " · " : ""}${sub}</div></div>
@@ -1594,7 +1597,7 @@ function viewInsightsUs() {
   const trend = [...Object.keys(hist).sort().slice(-5).map(k => ({ k, v: hist[k] })), { k: P.pc.s, v: P.spent }], tmax = Math.max(1, ...trend.map(o => o.v));
   // your own shared spends by category (only you see these)
   const myCat = {}; let myTot = 0;
-  for (const r of S.records) if (r.shared && r.type === "expense" && !r.billId && r.day >= P.pc.s && r.day <= P.pc.e) { myCat[r.cat] = (myCat[r.cat] || 0) + r.amount; myTot += r.amount; }
+  for (const r of S.shared) if (r.shared && r.type === "expense" && !r.billId && r.day >= P.pc.s && r.day <= P.pc.e) { myCat[r.cat] = (myCat[r.cat] || 0) + r.amount; myTot += r.amount; }
   return insSwitch() + `
     <div class="recap pop"><div class="caps">Together · ${esc(cyc)}${todayK <= P.pc.e ? " · so far" : ""}</div><h3>${esc(headline)}</h3>
       <div style="color:#E8DFFF;font-size:14px">About ${inr(avg)} a day together · ${Math.round((P.spent + P.billsPaid) / P.pool * 100)}% of the pool used · day ${upto} of ${P.pc.days}</div></div>
@@ -1619,7 +1622,7 @@ function viewInsightsUs() {
       <div class="label" style="margin-top:10px;font-size:12px">Shared everyday spends per cycle, not counting bills.</div>` : `<div class="empty">Your trend builds up as you share spends.</div>`}</div>
     <div class="card"><h2>Pool by category</h2>${(() => {
       const cat = {}; let vis = 0;
-      for (const r of S.records) if (r.shared && r.type === "expense" && !r.billId && r.day >= P.pc.s && r.day <= P.pc.e) { cat[r.cat] = (cat[r.cat] || 0) + r.amount; vis += r.amount; }
+      for (const r of S.shared) if (r.shared && r.type === "expense" && !r.billId && r.day >= P.pc.s && r.day <= P.pc.e) { cat[r.cat] = (cat[r.cat] || 0) + r.amount; vis += r.amount; }
       for (const r of P.theirItems) if (r.type === "expense") { cat[r.cat] = (cat[r.cat] || 0) + r.amount; vis += r.amount; }
       const hid = Math.max(0, P.spent - vis);
       const rows = Object.entries(cat).map(([k, v]) => { const c = ALL_CATS[k] || ALL_CATS.other; return { name: c.name, ic: c.ic, v, c: c.c || "#888" }; }).sort((a, b) => b.v - a.v);
@@ -1824,11 +1827,11 @@ function sharedBillSheet(b) {
 }
 // one day of the shared calendar: the combined total, plus only your own shared entries in detail
 function recentShared(P) {
-  const mine = S.records.filter(r => r.shared && !r.billId && (r.type === "expense" || r.type === "income") && r.day >= P.pc.s && r.day <= P.pc.e).map(r => ({ r, h: recRow(r) }));
+  const mine = S.shared.filter(r => r.shared && !r.billId && (r.type === "expense" || r.type === "income") && r.day >= P.pc.s && r.day <= P.pc.e).map(r => ({ r, h: recRow(r) }));
   const theirs = P.theirItems.map(r => ({ r, h: partnerRow(r) }));
   const all = [...mine, ...theirs].sort((a, b) => b.r.ts - a.r.ts), shown = all.slice(0, S.showAllShared ? 200 : 6);
   const theirVisible = P.theirItems.filter(r => r.type === "expense").reduce((a, r) => a + r.amount, 0);
-  const myOut = S.records.filter(r => r.shared && !r.billId && r.type === "expense" && r.day >= P.pc.s && r.day <= P.pc.e).reduce((a, r) => a + r.amount, 0);
+  const myOut = S.shared.filter(r => r.shared && !r.billId && r.type === "expense" && r.day >= P.pc.s && r.day <= P.pc.e).reduce((a, r) => a + r.amount, 0);
   const hidden = Math.max(0, P.spent - myOut - theirVisible);
   return `<div class="card"><h2>Shared spends${all.length > 6 ? ` <button class="link-btn" data-act="all-shared">${S.showAllShared ? "Less" : "See all " + all.length}</button>` : ""}</h2>
     ${shown.length ? shown.map(x => x.h).join("") : `<div class="empty">Spends you both put on the pool show up here.</div>`}
@@ -1836,7 +1839,7 @@ function recentShared(P) {
 }
 function togetherDaySheet(dk) {
   const P = poolState(), date = dkToDate(dk), spent = P.byDay[dk] || 0, added = P.inDay[dk] || 0;
-  const mine = S.records.filter(r => r.shared && r.day === dk && (r.type === "expense" || r.type === "income")).sort((a, b) => a.ts - b.ts);
+  const mine = S.shared.filter(r => r.shared && r.day === dk && (r.type === "expense" || r.type === "income")).sort((a, b) => a.ts - b.ts);
   const myOut = mine.filter(r => r.type === "expense" && !r.billId).reduce((a, r) => a + r.amount, 0);
   const myIn = mine.filter(r => r.type === "income").reduce((a, r) => a + r.amount, 0);
   const theirs = P.theirItems.filter(r => r.day === dk);
@@ -1856,7 +1859,7 @@ function togetherDaySheet(dk) {
     <div><div class="caps" style="margin-bottom:6px">Shared entries</div>${mine.length || theirs.length ? [...mine.map(r => ({ r, h: recRow(r) })), ...theirs.map(r => ({ r, h: partnerRow(r) }))].sort((a, b) => a.r.ts - b.r.ts).map(x => x.h).join("") : `<div class="empty" style="padding:8px 0">No shared entries this day.</div>`}
       ${hiddenOut > 0.5 ? `<div class="forecast-line"><span class="muted">@${esc(S.link.partner.username)} · amount only</span><b class="num">−${inr(hiddenOut)}</b></div>` : ""}
       ${hiddenIn > 0.5 ? `<div class="forecast-line"><span class="muted">@${esc(S.link.partner.username)} added · amount only</span><b class="num" style="color:var(--mint)">+${inr(hiddenIn)}</b></div>` : ""}</div>
-    <button class="btn btn-primary" data-act="add-on-day" data-day="${dk}">Add for this day</button>`);
+    <button class="btn btn-primary" data-act="add-on-day" data-pool="1" data-day="${dk}">Add for this day</button>`);
 }
 function photoSheet() {
   const has = !!S.photos[S.user.uid];
@@ -1950,7 +1953,7 @@ function viewMore() {
     <div class="card"><h2>Planned payments <button class="link-btn" data-act="new-plan">Add</button></h2>${S.planned.length ? S.planned.sort((a, b) => a.dayOfMonth - b.dayOfMonth).map(x => `<button class="list-row" data-act="edit-plan" data-id="${esc(x.id)}"><span>${esc(x.name)} · ${ordinal(x.dayOfMonth)}</span><span class="num">${inr(x.amount)}</span></button>`).join("") : `<div class="empty">None yet.</div>`}</div>
     <div class="card"><h2>Feel</h2><div class="list-row" style="cursor:default"><span>Haptic feedback<br><span class="label">Vibration on taps, saves and warnings (Android)</span></span><button class="toggle" role="switch" aria-checked="${HAPT}" aria-label="Haptic feedback" data-act="hapt"></button></div></div>
     <div class="card"><h2>Data</h2>
-      <button class="list-row" data-act="export"><span>Copy all records as CSV</span><span class="muted">${S.records.length}</span></button>
+      <button class="list-row" data-act="export"><span>Copy all records as CSV</span><span class="muted">${S.all.length}</span></button>
       <div class="label" style="font-size:13px;padding-top:8px">${api.mode === "demo" ? "Test mode: data is saved on this phone only." : "Synced to your account."}</div></div>
     <button class="btn btn-ghost" data-act="signout">Sign out</button>
     <div style="text-align:center;padding:8px 0 4px"><span style="color:#fff;opacity:.9;display:inline-block">${walletLogo(20)}</span><div class="brandline" style="margin-top:8px">The FreakO Wallet</div></div>`;
@@ -1967,26 +1970,25 @@ function openSheet(html, onMount) {
 function closeSheet() { $("#sheetHost").innerHTML = ""; if (S.selDay) { S.selDay = null; if (S.user) render(); } }
 const accOptions = sel => S.accounts.map(a => `<option value="${esc(a.id)}" ${a.id === sel ? "selected" : ""}>${esc(a.name)}</option>`).join("");
 
-function recordSheet(rec, presetDay) {
-  const editing = !!rec;
-  const st = { type: rec ? rec.type : "expense", cat: rec ? rec.cat : null, shared: rec ? !!rec.shared : !!S.link, vis: rec && rec.vis === "amount" ? "amount" : "full" };
+function inPool() { return !!S.link && (S.tab === "together" || (S.tab === "calendar" && S.calWho === "us") || (S.tab === "insights" && S.insMode === "us")); }
+function recordSheet(rec, presetDay, poolCtx) {
+  const editing = !!rec, pool = rec ? !!rec.shared : !!poolCtx && !!S.link;
+  const st = { type: rec ? rec.type : "expense", cat: rec ? rec.cat : null, shared: pool, vis: rec && rec.vis === "amount" ? "amount" : "full" };
   const now = rec ? new Date(rec.ts) : presetDay ? (() => { const [y, m, d] = presetDay.split("-").map(Number), n = new Date(); return new Date(y, m - 1, d, n.getHours(), n.getMinutes()); })() : new Date();
   const dateVal = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
   const draw = sh => {
     const cats = st.type === "income" ? INC_CATS : EXP_CATS;
-    sh.querySelector("#typeSeg").innerHTML = ["expense", "income", "transfer"].map(t => `<button type="button" data-t="${t}" aria-pressed="${st.type === t}">${t[0].toUpperCase() + t.slice(1)}</button>`).join("");
+    sh.querySelector("#typeSeg").innerHTML = (pool ? [["expense", "Spend"], ["income", "Add money"]] : [["expense", "Expense"], ["income", "Income"], ["transfer", "Transfer"]]).map(([t, l]) => `<button type="button" data-t="${t}" aria-pressed="${st.type === t}">${l}</button>`).join("");
+    sh.querySelector("#accField").hidden = pool;
     sh.querySelector("#catBox").hidden = st.type === "transfer";
     sh.querySelector("#toBox").hidden = st.type !== "transfer";
     const shBox = sh.querySelector("#shareBox");
-    if (shBox) { const inc = st.type === "income"; shBox.hidden = !(S.link && (st.type === "expense" || inc)) || (rec && rec.billId);
-      shBox.querySelector("label").textContent = inc ? "Where does it go?" : "Whose money?";
-      shBox.querySelector(".seg").innerHTML = `<button type="button" data-sh="1" aria-pressed="${st.shared}">${inc ? "Add to pool" : "Shared pool"}</button><button type="button" data-sh="0" aria-pressed="${!st.shared}">${inc ? "Keep personal" : "Private"}</button>`;
+    if (shBox) { const inc = st.type === "income"; shBox.hidden = !pool || !S.link || (rec && rec.billId);
       const vb = shBox.querySelector("#visBox"), who = S.link ? "@" + S.link.partner.username : "";
-      vb.hidden = !st.shared || !S.link;
+      vb.hidden = false; vb.style.marginTop = "0";
       shBox.querySelector("#visLbl").textContent = `What ${who} sees`;
       vb.querySelector(".seg").innerHTML = `<button type="button" data-vis="full" aria-pressed="${st.vis === "full"}">Full details</button><button type="button" data-vis="amount" aria-pressed="${st.vis !== "full"}">Amount only</button>`;
-      shBox.querySelector(".label").textContent = !S.link ? "" : !st.shared ? (inc ? "Your own money. It goes into your account and doesn't touch the pool. Nobody else sees it." : "Your own money. It counts against your personal budget only. Nobody else sees it, not even the amount.")
-        : st.vis === "full" ? (inc ? `Adds to the pool for both of you. ${who} sees the amount and the note.` : `Comes out of your pool and lowers what's left for both of you. ${who} sees the amount, category and note.`)
+      shBox.querySelector(".label").textContent = !S.link ? "" : st.vis === "full" ? (inc ? `Adds to the pool for both of you. ${who} sees the amount and the note.` : `Comes out of your pool and lowers what's left for both of you. ${who} sees the amount, category and note.`)
         : (inc ? `Adds to the pool for both of you. ${who} sees only the amount in the day's total.` : `Comes out of your pool and lowers what's left for both of you. ${who} sees only the amount in the day's total, never what or where.`); }
     sh.querySelector("#accLabel").textContent = st.type === "transfer" ? "From account" : st.type === "income" ? "Into account" : "Paid from";
     sh.querySelector("#catGrid").innerHTML = cats.map(c => `<button type="button" class="cat-pick" data-c="${c.id}" aria-pressed="${st.cat === c.id}"><span class="cat-ic">${c.ic}</span>${esc(c.name)}</button>`).join("");
@@ -2000,13 +2002,14 @@ function recordSheet(rec, presetDay) {
     b.textContent = a > 0 ? `${editing ? "Save" : "Add"} ${inr(a)}` : (editing ? "Save" : "Add");
   };
   openSheet(`
-    <h3>${editing ? "Edit record" : "New record"}<button class="icon-btn" data-act="sheet-close" aria-label="Close">${ICONS.close}</button></h3>
+    <h3>${pool ? (editing ? "Edit shared entry" : "Add to our pool") : editing ? "Edit record" : "New record"}<button class="icon-btn" data-act="sheet-close" aria-label="Close">${ICONS.close}</button></h3>
     <div class="seg" id="typeSeg" role="group" aria-label="Type"></div>
     <label class="amount-row" for="rAmt"><span class="rs">₹</span><input id="rAmt" inputmode="decimal" autocomplete="off" placeholder="0" value="${rec ? rec.amount : ""}" aria-label="Amount"></label>
     <div id="catBox"><div class="caps" style="margin-bottom:8px">Category</div><div class="cat-grid" id="catGrid"></div></div>
-    <div class="row2"><div class="field"><label for="rAcc" id="accLabel">Paid from</label><select class="input" id="rAcc">${accOptions(rec ? rec.acc : (S.accounts[1] || S.accounts[0] || {}).id)}</select></div>
+    ${pool ? `<div class="label" style="font-size:12px;margin-top:-6px">This goes on your shared pool with @${esc(S.link ? S.link.partner.username : "")}. It never touches your personal budget, accounts or dashboard.</div>` : ""}
+    <div class="row2"><div class="field" id="accField"><label for="rAcc" id="accLabel">Paid from</label><select class="input" id="rAcc">${accOptions(rec ? rec.acc : (S.accounts[1] || S.accounts[0] || {}).id)}</select></div>
       <div class="field"><label for="rDate">Date</label><input class="input" id="rDate" type="date" value="${dateVal}"></div></div>
-    <div class="field" id="shareBox" hidden><label>Whose money?</label><div class="seg" role="group" aria-label="Shared or private"></div>
+    <div class="field" id="shareBox" hidden>
       <div id="visBox" hidden style="margin-top:12px"><label style="display:block;margin-bottom:8px" id="visLbl"></label><div class="seg" role="group" aria-label="What your partner sees"></div></div>
       <div class="label" style="margin-top:8px;font-size:12px"></div></div>
     <div class="field" id="toBox"><label for="rTo">To account</label><select class="input" id="rTo">${accOptions(rec ? rec.to : (S.accounts[0] || {}).id)}</select></div>
@@ -2024,9 +2027,10 @@ function recordSheet(rec, presetDay) {
       const dv = sh.querySelector("#rDate").value.split("-").map(Number);
       const base = rec ? new Date(rec.ts) : new Date();
       const d = dv.length === 3 && dv[0] ? new Date(dv[0], dv[1] - 1, dv[2], base.getHours(), base.getMinutes(), base.getSeconds()) : base;
-      const r = { id: rec ? rec.id : uid(), type: st.type, amount, cat: st.type === "transfer" ? "transfer" : st.cat, acc: sh.querySelector("#rAcc").value,
-        to: st.type === "transfer" ? sh.querySelector("#rTo").value : null, shared: (st.type === "expense" || st.type === "income") && !!S.link && st.shared, vis: st.vis === "full" ? "full" : "amount", billId: rec && rec.billId ? rec.billId : null, note: sh.querySelector("#rNote").value.trim().slice(0, 80), ts: d.getTime(), month: monthKey(d), day: dayKey(d) };
+      const r = { id: rec ? rec.id : uid(), type: st.type, amount, cat: st.type === "transfer" ? "transfer" : st.cat, acc: pool ? null : sh.querySelector("#rAcc").value,
+        to: st.type === "transfer" && !pool ? sh.querySelector("#rTo").value : null, shared: pool && (st.type === "expense" || st.type === "income"), vis: st.vis === "full" ? "full" : "amount", billId: rec && rec.billId ? rec.billId : null, note: sh.querySelector("#rNote").value.trim().slice(0, 80), ts: d.getTime(), month: monthKey(d), day: dayKey(d) };
       sh.querySelector("#rSave").disabled = true;
+      if (pool) { try { await api.put("records", r); closeSheet(); toast(`${editing ? "Saved" : r.type === "income" ? "Added to pool" : "Added"} ${inr(amount)}`); hap("success"); } catch (e) { hap("error"); sh.querySelector("#rErr").textContent = "Couldn't save. Check your internet and try again."; validate(); } return; }
       try { await api.put("records", r); closeSheet(); toast(`${editing ? "Saved" : "Added"} ${inr(amount)}`); const pb = paceInfo(totals(monthRecords(curCycleKey())).spent, overallBudget(), curCycleKey()); hap(r.type === "expense" && pb.status === "over" ? "warn" : "success"); }
       catch (e) { hap("error"); sh.querySelector("#rErr").textContent = "Couldn't save. Check your internet and try again."; validate(); }
     });
@@ -2045,9 +2049,10 @@ function accountSheet(acc) {
     <h3>${editing ? "Edit account" : "New account"}<button class="icon-btn" data-act="sheet-close" aria-label="Close">${ICONS.close}</button></h3>
     <div class="field"><label for="aName">Name</label><input class="input" id="aName" maxlength="24" value="${esc(acc ? acc.name : "")}" placeholder="e.g. HDFC, Paytm wallet"></div>
     <div class="row2"><div class="field"><label for="aType">Type</label><select class="input" id="aType">${ACC_TYPES.map(t => `<option ${acc && acc.type === t ? "selected" : ""}>${t}</option>`).join("")}</select></div>
-      <div class="field"><label for="aStart">Starting balance (₹)</label><input class="input" id="aStart" inputmode="decimal" value="${acc ? acc.start : ""}" placeholder="0"></div></div>
+      <div class="field"><label for="aStart">Balance right now (₹)</label><input class="input" id="aStart" inputmode="decimal" value="${acc ? Math.round(accBalance(acc) * 100) / 100 : ""}" placeholder="0"></div></div>
+      <div class="label" style="font-size:12px;margin-top:-4px">Check your bank app or wallet and type what's in it today. Spends and income you log from now on move it up and down.</div>
     <div><div class="caps" style="margin-bottom:8px">Colour</div><div style="display:flex;gap:10px;flex-wrap:wrap" id="aCols">${ACC_COLORS.map(c => `<button type="button" data-col="${c}" aria-label="Colour" aria-pressed="${(acc ? acc.color : ACC_COLORS[0]) === c}" style="width:34px;height:34px;border-radius:10px;background:${c};border:3px solid ${(acc ? acc.color : ACC_COLORS[0]) === c ? "var(--ink)" : "transparent"}"></button>`).join("")}</div></div>
-    ${editing ? `<div class="label num">Current balance: <b style="color:var(--ink)">${inr(accBalance(acc))}</b></div>` : ""}
+    
     <div class="err" id="aErr"></div>
     <button class="btn btn-primary pop" id="aSave">${editing ? "Save" : "Add account"}</button>
     ${editing ? `<button class="btn btn-danger" id="aDel">Delete account</button>` : ""}`, sh => {
@@ -2056,7 +2061,9 @@ function accountSheet(acc) {
     sh.querySelector("#aSave").addEventListener("click", async () => {
       const name = sh.querySelector("#aName").value.trim();
       if (!name) { sh.querySelector("#aErr").textContent = "Give the account a name."; return; }
-      const start = parseFloat(String(sh.querySelector("#aStart").value).replace(/[^0-9.-]/g, "")) || 0;
+      const now = parseFloat(String(sh.querySelector("#aStart").value).replace(/[^0-9.-]/g, "")) || 0;
+      // keep everything logged so far, and set the opening figure so today's balance matches what was typed
+      const start = acc ? now - (accBalance(acc) - (Number(acc.start) || 0)) : now;
       await api.put("accounts", { id: acc ? acc.id : uid(), name, type: sh.querySelector("#aType").value, start, color, order: acc ? acc.order : S.accounts.length });
       closeSheet(); toast("Saved");
     });
@@ -2199,7 +2206,7 @@ async function payPlan(x) {
 function exportCsv() {
   const rows = [["Date", "Type", "Category", "Amount", "Account", "To account", "Note"]];
   const an = id => (S.accounts.find(a => a.id === id) || {}).name || "";
-  [...S.records].sort((a, b) => a.ts - b.ts).forEach(r => rows.push([new Date(r.ts).toLocaleString("en-IN"), r.type, catOf(r).name, r.amount, an(r.acc), an(r.to), r.note || ""]));
+  [...S.all].sort((a, b) => a.ts - b.ts).forEach(r => rows.push([new Date(r.ts).toLocaleString("en-IN"), r.type, catOf(r).name, r.amount, an(r.acc), an(r.to), r.note || ""]));
   const csv = rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(",")).join("\n");
   try {
     const blob = new Blob([csv], { type: "text/csv" }); const a = document.createElement("a");
@@ -2274,9 +2281,9 @@ document.addEventListener("click", async e => {
     case "home-day": S.homeDay = t.dataset.day; render(); break;
     case "home-shift": S.homeDay = addDaysK(S.homeDay || dayKey(new Date()), Number(t.dataset.n)); render(); break;
     case "hapt": HAPT = !HAPT; try { localStorage.setItem("kb-hapt", HAPT ? "1" : "0"); } catch (x) {} hap("toggle"); render(); break;
-    case "add-on-day": { const d = t.dataset.day; $("#sheetHost").innerHTML = ""; S.selDay = null; recordSheet(null, d); break; }
-    case "add": if (!S.accounts.length) { toast("Setting up your accounts…"); break; } recordSheet(null); break;
-    case "edit-rec": recordSheet(S.records.find(r => r.id === id)); break;
+    case "add-on-day": { const d = t.dataset.day; $("#sheetHost").innerHTML = ""; S.selDay = null; recordSheet(null, d, t.dataset.pool === "1"); break; }
+    case "add": { const pc = inPool() && !t.closest(".orb-card"); if (!pc && !S.accounts.length) { toast("Setting up your accounts…"); break; } recordSheet(null, null, pc); break; }
+    case "edit-rec": recordSheet(S.all.find(r => r.id === id)); break;
     case "new-acc": accountSheet(null); break;
     case "edit-acc": accountSheet(S.accounts.find(a => a.id === id)); break;
     case "new-budget": budgetSheet(null, false); break;
@@ -2419,7 +2426,7 @@ function boot() {
     const was = S.user && S.user.uid;
     S.user = user; S.ready = true; if (user) S.enter = true; hideSplash();
     if (user && user.uid !== was) { seeded = false; lastPub = ""; S.tab = "home"; startData(); }
-    if (!user) { stopData(); S.records = []; S.accounts = []; S.budgets = []; S.planned = []; S.link = null; S.requests = { incoming: [], outgoing: [] }; closeSheet(); }
+    if (!user) { stopData(); S.records = []; S.all = []; S.shared = []; S.accounts = []; S.budgets = []; S.planned = []; S.link = null; S.requests = { incoming: [], outgoing: [] }; closeSheet(); }
     render();
   });
   render();
