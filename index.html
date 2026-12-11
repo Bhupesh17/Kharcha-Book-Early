@@ -1723,7 +1723,7 @@ function viewTogether() {
       <h1>Together <small>you + @${esc(them)}</small></h1>
       ${setup}
       <div class="stats" style="margin-top:10px">
-        <button class="stat" data-act="pool-settings"><div><div class="k">Left in pool</div><div class="v num"><span data-count="${P.left}" data-fmt="inr">${inr(P.left)}</span><span class="unit">/ ${compact(P.pool)}</span></div></div>${barcode(P.series, tIdx)}</button>
+        <button class="stat" data-act="pool-breakdown"><div><div class="k">Left in pool <span style="opacity:.55">· details ›</span></div><div class="v num"><span data-count="${P.left}" data-fmt="inr">${inr(P.left)}</span><span class="unit">/ ${compact(P.pool)}</span></div></div>${barcode(P.series, tIdx)}</button>
         <div class="stat"><div><div class="k">Safe to spend together</div><div class="v num"><span data-count="${P.perDay}" data-fmt="inr">${inr(P.perDay)}</span><span class="unit">/ day</span></div></div>${wave(P.day / P.pc.days)}</div>
         <div class="stat"><div><div class="k">Spent today together</div><div class="v num"><span data-count="${P.todaySpent}" data-fmt="inr">${inr(P.todaySpent)}</span></div></div>${sparkLine(last7)}</div>
         <div class="stat"><div><div class="k">Bills still due</div><div class="v num">${inr(P.billsDue)}</div></div><div class="k">${P.bills.filter(b => !b.paid).length} of ${P.bills.length} unpaid</div></div>
@@ -1865,6 +1865,59 @@ function recentShared(P) {
     ${P.hiddenOut > 0.5 ? `<div class="forecast-line"><span class="muted">Hidden pool spends · this cycle</span><b class="num">−${inr(P.hiddenOut)}</b></div>` : ""}
     ${P.hiddenIn > 0.5 ? `<div class="forecast-line"><span class="muted">Hidden pool money · this cycle</span><b class="num" style="color:var(--mint)">+${inr(P.hiddenIn)}</b></div>` : ""}
     ${P.hiddenOut > 0.5 || P.hiddenIn > 0.5 ? `<div class="label" style="font-size:12px;margin-top:6px">Hidden entries count in the pool but show no name, date or note${S.shared.some(r => r.vis === "hidden") ? ". Any of yours are in the list above, marked hidden, so you can edit them." : "."}</div>` : ""}</div>`;
+}
+// the full statement behind "Left in pool": money in, money out, what's still due, and the daily figure
+function poolBreakdownSheet() {
+  const P = poolState(); if (!P) return;
+  const me = S.user.uid, themU = S.link.partner.uid, them = "@" + S.link.partner.username;
+  const row = (label, v, o = {}) => `<div class="forecast-line" style="${o.sub ? "padding-left:14px;" : ""}${o.total ? "border-top:1px solid var(--line-2,#33333a);border-bottom:0;padding-top:12px;" : ""}"><span class="${o.total ? "" : "muted"}" style="${o.sub ? "font-size:13px" : ""}">${label}</span><b class="num" style="${o.total ? "font-size:18px;" : ""}${o.c ? "color:" + o.c : ""}">${v}</b></div>`;
+  const sec = (t, body) => `<div><div class="caps" style="margin:4px 0 4px">${t}</div>${body}</div>`;
+  const cMine = Number(P.contrib[me]) || 0, cThem = Number(P.contrib[themU]) || 0;
+  const aMine = P.added[me] || 0, aThem = P.added[themU] || 0;
+  const paid = P.bills.filter(b => b.paid), due = P.bills.filter(b => !b.paid), todayK = dayKey(new Date());
+  const everyday = P.spent, billsAll = P.billsPaid + P.billsDue;
+  const daysGone = Math.max(1, P.day), avg = everyday / daysGone;
+  openSheet(`
+    <h3>Pool breakdown<button class="icon-btn" data-act="sheet-close" aria-label="Close">${ICONS.close}</button></h3>
+    <div class="label" style="margin-top:-6px">${fmtDay(P.pc.s)} – ${fmtDay(P.pc.e)} · day ${P.day} of ${P.pc.days} · ${P.daysLeft} day${P.daysLeft === 1 ? "" : "s"} left including today</div>
+    ${sec("Money in", `
+      ${row("Your monthly share", inr(cMine))}
+      ${row(`${esc(them)}'s monthly share`, inr(cThem))}
+      ${aMine ? row("Added by you", "+" + inr(aMine), { c: "var(--mint)" }) : ""}
+      ${aThem ? row(`Added by ${esc(them)}`, "+" + inr(aThem), { c: "var(--mint)" }) : ""}
+      ${P.hiddenIn ? row("Hidden pool money", "+" + inr(P.hiddenIn), { c: "var(--mint)" }) : ""}
+      ${row("Total pool this cycle", inr(P.pool), { total: true })}`)}
+    ${sec(`Bills paid · ${paid.length}`, `
+      ${paid.length ? paid.map(b => row(esc(b.name), "−" + inr(b.amount), { sub: true })).join("") : `<div class="empty" style="padding:6px 0">No bills paid yet.</div>`}
+      ${paid.length ? row("Bills paid so far", "−" + inr(P.billsPaid), { total: true }) : ""}`)}
+    ${sec("Everyday spends", `
+      ${row("By you", "−" + inr(P.myDayOut), { sub: true })}
+      ${row(`By ${esc(them)}`, "−" + inr(P.theirDayOut), { sub: true })}
+      ${P.hiddenOut ? row("Hidden pool spends", "−" + inr(P.hiddenOut), { sub: true }) : ""}
+      ${row("Spent so far", "−" + inr(everyday), { total: true })}
+      <div class="label" style="font-size:12px;margin-top:4px">About ${inr(avg)} a day so far.</div>`)}
+    <div class="card" style="margin:0;padding:14px 16px;background:var(--surface-2)">
+      ${row("Total pool", inr(P.pool))}
+      ${row("− Bills paid", "−" + inr(P.billsPaid))}
+      ${row("− Everyday spends", "−" + inr(everyday))}
+      ${row("Left in pool now", inr(P.left), { total: true, c: P.left < 0 ? "var(--pink)" : "var(--ink)" })}
+    </div>
+    ${sec(`Still to pay · ${due.length}`, `
+      ${due.length ? due.map(b => { const late = b.due < todayK; return row(`${esc(b.name)} · ${late ? "overdue since " : "due "}${fmtDay(b.due)}`, "−" + inr(b.amount), { sub: true, c: late ? "var(--pink)" : "" }); }).join("") : `<div class="empty" style="padding:6px 0">All bills are paid for this cycle.</div>`}
+      ${due.length ? row("Bills still due", "−" + inr(P.billsDue), { total: true }) : ""}`)}
+    <div class="card" style="margin:0;padding:14px 16px;background:var(--surface-2)">
+      ${row("Left in pool now", inr(P.left))}
+      ${row("− Bills still due", "−" + inr(P.billsDue))}
+      ${row("Free to spend", inr(P.free), { total: true, c: P.free < 0 ? "var(--pink)" : "var(--mint)" })}
+      ${row(`÷ ${P.daysLeft} day${P.daysLeft === 1 ? "" : "s"} left`, `${inr(P.perDay)} / day`, { total: true })}
+    </div>
+    ${sec("This cycle's bills", `
+      ${row(`All shared bills · ${P.bills.length}`, inr(billsAll))}
+      ${row("Paid", inr(P.billsPaid), { sub: true })}
+      ${row("Still due", inr(P.billsDue), { sub: true })}
+      ${row("Bills are", `${P.pool ? Math.round(billsAll / P.pool * 100) : 0}% of the pool`, { sub: true })}`)}
+    ${P.free < 0 ? `<div class="label" style="color:var(--pink)">You're ${inr(-P.free)} short of covering the bills still due. Add money to the pool or cut back until the next cycle.</div>` : ""}
+    <button class="btn btn-ghost" data-act="pool-settings">Change monthly shares</button>`);
 }
 function togetherDaySheet(dk) {
   const P = poolState(), date = dkToDate(dk), spent = P.byDay[dk] || 0, added = P.inDay[dk] || 0;
@@ -2297,6 +2350,7 @@ document.addEventListener("click", async e => {
   switch (act) {
     case "sheet-close": closeSheet(); break;
     case "tday": togetherDaySheet(t.dataset.day); break;
+    case "pool-breakdown": poolBreakdownSheet(); break;
     case "all-shared": S.showAllShared = !S.showAllShared; render(); break;
     case "ins-mode": S.insMode = t.dataset.m; S.enter = true; try { localStorage.setItem("kb-ins", S.insMode); } catch (e) {} render(); window.scrollTo(0, 0); break;
     case "prev": shiftMonth(-1); break;
